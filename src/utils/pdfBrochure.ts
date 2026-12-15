@@ -1,0 +1,1336 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { jsPDF } from 'jspdf';
+import {
+  getAllergenLabel,
+  getCategoryLabel,
+  getDietaryTagLabel,
+  Language,
+  TEXT,
+} from '../i18n/translations';
+import { CATEGORY_SORT_ORDER } from '../components/MenuBadges';
+import { BeveragePairing, NutritionEstimate } from '../services/googleSheets';
+import {
+  applyWatermarkToDataUrl,
+  isWatermarkActive,
+  WatermarkSettings,
+} from './watermark';
+
+export type BrochurePaperSize = 'a4' | 'letter';
+export type BrochureTheme = 'classic' | 'modern' | 'noir';
+
+export interface BrochureDish {
+  id: string;
+  name: string;
+  description: string;
+  price?: string;
+  category?: string;
+  dietaryTags?: string[];
+  allergens?: string[];
+  spiceLevel?: number;
+  ingredients?: string[];
+  nutrition?: NutritionEstimate;
+  pairing?: BeveragePairing;
+  imageUrl?: string;
+}
+
+export interface PdfBrochureOptions {
+  restaurantName: string;
+  subtitle: string;
+  paperSize: BrochurePaperSize;
+  theme: BrochureTheme;
+  includeIngredients: boolean;
+  includeBadges: boolean;
+  includeNutrition: boolean;
+  includePairings: boolean;
+  applyWatermark: boolean;
+  watermarkSettings: WatermarkSettings;
+}
+
+export interface RenderedBrochure {
+  pageDataUrls: string[];
+  pageCount: number;
+  paperSize: BrochurePaperSize;
+  widthMm: number;
+  heightMm: number;
+  widthPx: number;
+  heightPx: number;
+}
+
+interface ThemePalette {
+  pageBg: string;
+  mastheadBg: string;
+  mastheadText: string;
+  mastheadSubtext: string;
+  mastheadAccent: string;
+  mastheadBorder: string;
+  cardBg: string;
+  cardBorder: string;
+  photoBg: string;
+  primaryText: string;
+  secondaryText: string;
+  mutedText: string;
+  sectionText: string;
+  sectionRule: string;
+  priceBg: string;
+  priceText: string;
+  pairingBg: string;
+  pairingBorder: string;
+  pairingAccent: string;
+  nutritionBg: string;
+  nutritionBorder: string;
+  serifHeading: boolean;
+}
+
+const THEME_PALETTES: Record<BrochureTheme, ThemePalette> = {
+  classic: {
+    pageBg: '#FAF7F0',
+    mastheadBg: '#1F1B17',
+    mastheadText: '#FAF7F0',
+    mastheadSubtext: '#D8CFC2',
+    mastheadAccent: '#C9A462',
+    mastheadBorder: '#C9A462',
+    cardBg: '#FFFFFF',
+    cardBorder: '#E7DFCE',
+    photoBg: '#F1ECE1',
+    primaryText: '#1F1B17',
+    secondaryText: '#575049',
+    mutedText: '#7D7469',
+    sectionText: '#1F1B17',
+    sectionRule: '#C9A462',
+    priceBg: '#1F1B17',
+    priceText: '#FAF7F0',
+    pairingBg: '#FCF5F5',
+    pairingBorder: '#EAD2D6',
+    pairingAccent: '#881337',
+    nutritionBg: '#F7F4EC',
+    nutritionBorder: '#E5DEC9',
+    serifHeading: true,
+  },
+  modern: {
+    pageBg: '#FFFFFF',
+    mastheadBg: '#FFFFFF',
+    mastheadText: '#18181B',
+    mastheadSubtext: '#52525B',
+    mastheadAccent: '#18181B',
+    mastheadBorder: '#18181B',
+    cardBg: '#FAFAFA',
+    cardBorder: '#E4E4E7',
+    photoBg: '#F4F4F5',
+    primaryText: '#18181B',
+    secondaryText: '#52525B',
+    mutedText: '#71717A',
+    sectionText: '#18181B',
+    sectionRule: '#D4D4D8',
+    priceBg: '#18181B',
+    priceText: '#FFFFFF',
+    pairingBg: '#FFF1F2',
+    pairingBorder: '#FECDD3',
+    pairingAccent: '#9F1239',
+    nutritionBg: '#FFFFFF',
+    nutritionBorder: '#E4E4E7',
+    serifHeading: false,
+  },
+  noir: {
+    pageBg: '#F5F3EF',
+    mastheadBg: '#121110',
+    mastheadText: '#F8F5EE',
+    mastheadSubtext: '#C9C0B1',
+    mastheadAccent: '#D4AF6A',
+    mastheadBorder: '#D4AF6A',
+    cardBg: '#FFFFFF',
+    cardBorder: '#D6D0C4',
+    photoBg: '#1C1917',
+    primaryText: '#18181B',
+    secondaryText: '#44403C',
+    mutedText: '#78716C',
+    sectionText: '#121110',
+    sectionRule: '#B6914D',
+    priceBg: '#121110',
+    priceText: '#F5E7C8',
+    pairingBg: '#FAF4F4',
+    pairingBorder: '#E5C9CE',
+    pairingAccent: '#7F1D1D',
+    nutritionBg: '#F5F4F1',
+    nutritionBorder: '#DFD9CE',
+    serifHeading: true,
+  },
+};
+
+const SANS_FONT =
+  '"Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif';
+const SERIF_FONT =
+  'Georgia, "Noto Serif SC", "Songti SC", "STSong", "PingFang SC", "Microsoft YaHei", serif';
+
+interface PillChip {
+  text: string;
+  bg: string;
+  border: string;
+  textColor: string;
+}
+
+interface MeasuredCardLayout {
+  dish: BrochureDish;
+  image: HTMLImageElement | null;
+  height: number;
+  titleLines: string[];
+  descLines: string[];
+  pills: PillChip[];
+  pillRowHeight: number;
+  ingredientsLines: string[];
+  nutritionText: string;
+  pairingPrimaryLines: string[];
+  pairingRationaleLines: string[];
+  pairingBoxHeight: number;
+}
+
+type LayoutBlock =
+  | { type: 'section'; title: string; count: number; height: number }
+  | { type: 'dish'; layout: MeasuredCardLayout; height: number };
+
+function getPaperDimensions(paperSize: BrochurePaperSize) {
+  if (paperSize === 'letter') {
+    return {
+      widthPx: 1275,
+      heightPx: 1650,
+      widthMm: 215.9,
+      heightMm: 279.4,
+    };
+  }
+  return {
+    widthPx: 1240,
+    heightPx: 1754,
+    widthMm: 210,
+    heightMm: 297,
+  };
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Failed to load brochure image'));
+    img.src = src;
+  });
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  radius: number
+) {
+  const iw = img.naturalWidth || img.width || dw;
+  const ih = img.naturalHeight || img.height || dh;
+  const targetRatio = dw / dh;
+  const imgRatio = iw / ih;
+
+  let sx = 0;
+  let sy = 0;
+  let sw = iw;
+  let sh = ih;
+
+  if (imgRatio > targetRatio) {
+    sw = ih * targetRatio;
+    sx = (iw - sw) / 2;
+  } else if (imgRatio < targetRatio) {
+    sh = iw / targetRatio;
+    sy = (ih - sh) / 2;
+  }
+
+  ctx.save();
+  drawRoundedRect(ctx, dx, dy, dw, dh, radius);
+  ctx.clip();
+  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+  ctx.restore();
+}
+
+/**
+ * CJK-aware text wrapping so English words keep whole-word boundaries
+ * while Chinese/long tokens wrap cleanly within maxWidth.
+ */
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines?: number
+): string[] {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+
+  const lines: string[] = [];
+  let currentLine = '';
+
+  // Tokenize into spaces, CJK single chars, or Latin word chunks
+  const tokens = normalized.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]|[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+|\s+/g) || [normalized];
+
+  const pushLineWithOverflowCheck = (nextLine: string) => {
+    lines.push(nextLine.trimEnd());
+  };
+
+  for (const token of tokens) {
+    if (/^\s+$/.test(token) && currentLine === '') continue;
+
+    const candidate = currentLine + token;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      currentLine = candidate;
+      continue;
+    }
+
+    if (currentLine.trim().length > 0) {
+      pushLineWithOverflowCheck(currentLine);
+      currentLine = '';
+      if (maxLines && lines.length >= maxLines) break;
+    }
+
+    const trimmedToken = token.trimStart();
+    if (!trimmedToken) continue;
+
+    if (ctx.measureText(trimmedToken).width <= maxWidth) {
+      currentLine = trimmedToken;
+    } else {
+      // Very long single Latin word/URL: split by character
+      let chunk = '';
+      for (const ch of trimmedToken) {
+        if (ctx.measureText(chunk + ch).width <= maxWidth) {
+          chunk += ch;
+        } else {
+          if (chunk) {
+            pushLineWithOverflowCheck(chunk);
+            if (maxLines && lines.length >= maxLines) {
+              chunk = '';
+              break;
+            }
+          }
+          chunk = ch;
+        }
+      }
+      currentLine = chunk;
+      if (maxLines && lines.length >= maxLines) break;
+    }
+  }
+
+  if (currentLine.trim().length > 0 && (!maxLines || lines.length < maxLines)) {
+    pushLineWithOverflowCheck(currentLine);
+  }
+
+  if (maxLines && lines.length >= maxLines) {
+    const joined = lines.join('');
+    if (joined.length < normalized.replace(/\s+/g, '').length) {
+      let last = lines[maxLines - 1];
+      while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) {
+        last = last.slice(0, -1);
+      }
+      lines[maxLines - 1] = `${last.trimEnd()}…`;
+    }
+    return lines.slice(0, maxLines);
+  }
+
+  return lines;
+}
+
+function buildDishPills(dish: BrochureDish, lang: Language): PillChip[] {
+  const t = TEXT[lang];
+  const pills: PillChip[] = [];
+
+  if (dish.dietaryTags && dish.dietaryTags.length > 0) {
+    for (const tag of dish.dietaryTags) {
+      const label = getDietaryTagLabel(tag, lang);
+      if (tag === 'Spicy') {
+        pills.push({
+          text: label,
+          bg: '#FEF2F2',
+          border: '#FECACA',
+          textColor: '#991B1B',
+        });
+      } else {
+        pills.push({
+          text: label,
+          bg: '#ECFDF5',
+          border: '#A7F3D0',
+          textColor: '#065F46',
+        });
+      }
+    }
+  }
+
+  if (dish.spiceLevel && dish.spiceLevel >= 1) {
+    pills.push({
+      text: `${'🌶'.repeat(Math.min(5, dish.spiceLevel))} ${t.pdfBrochure.spiceLabel(dish.spiceLevel)}`,
+      bg: '#FEF2F2',
+      border: '#FECACA',
+      textColor: '#B91C1C',
+    });
+  }
+
+  if (dish.allergens && dish.allergens.length > 0) {
+    const allergenList = dish.allergens.map((a) => getAllergenLabel(a, lang)).join(' · ');
+    pills.push({
+      text: `⚠ ${t.allergensLabel}: ${allergenList}`,
+      bg: '#FFFBEB',
+      border: '#FDE68A',
+      textColor: '#92400E',
+    });
+  }
+
+  return pills;
+}
+
+function measurePillRowsHeight(
+  ctx: CanvasRenderingContext2D,
+  pills: PillChip[],
+  maxWidth: number
+): number {
+  if (pills.length === 0) return 0;
+  ctx.font = `600 13.5px ${SANS_FONT}`;
+  const pillH = 26;
+  const gapX = 8;
+  const gapY = 7;
+
+  let cursorX = 0;
+  let rows = 1;
+
+  for (const pill of pills) {
+    const pillW = Math.min(maxWidth, Math.ceil(ctx.measureText(pill.text).width) + 20);
+    if (cursorX > 0 && cursorX + pillW > maxWidth) {
+      rows++;
+      cursorX = 0;
+    }
+    cursorX += pillW + gapX;
+  }
+
+  return rows * pillH + (rows - 1) * gapY;
+}
+
+function drawPillRows(
+  ctx: CanvasRenderingContext2D,
+  pills: PillChip[],
+  startX: number,
+  startY: number,
+  maxWidth: number
+): number {
+  if (pills.length === 0) return 0;
+  ctx.font = `600 13.5px ${SANS_FONT}`;
+  const pillH = 26;
+  const gapX = 8;
+  const gapY = 7;
+
+  let cursorX = startX;
+  let cursorY = startY;
+
+  for (const pill of pills) {
+    let label = pill.text;
+    let pillW = Math.ceil(ctx.measureText(label).width) + 20;
+    if (pillW > maxWidth) {
+      while (label.length > 2 && ctx.measureText(`${label}…`).width + 20 > maxWidth) {
+        label = label.slice(0, -1);
+      }
+      label = `${label}…`;
+      pillW = maxWidth;
+    }
+
+    if (cursorX > startX && cursorX + pillW > startX + maxWidth) {
+      cursorX = startX;
+      cursorY += pillH + gapY;
+    }
+
+    drawRoundedRect(ctx, cursorX, cursorY, pillW, pillH, 13);
+    ctx.fillStyle = pill.bg;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = pill.border;
+    ctx.stroke();
+
+    ctx.fillStyle = pill.textColor;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cursorX + 10, cursorY + pillH / 2 + 0.5);
+
+    cursorX += pillW + gapX;
+  }
+
+  return cursorY + pillH - startY;
+}
+
+function groupDishesBySection(dishes: BrochureDish[]): Array<{ category: string; items: BrochureDish[] }> {
+  const groups = new Map<string, BrochureDish[]>();
+  for (const dish of dishes) {
+    const cat = dish.category?.trim() || 'Entrees';
+    const existing = groups.get(cat);
+    if (existing) {
+      existing.push(dish);
+    } else {
+      groups.set(cat, [dish]);
+    }
+  }
+
+  return Array.from(groups.entries())
+    .sort(([a], [b]) => {
+      const idxA = CATEGORY_SORT_ORDER[a];
+      const idxB = CATEGORY_SORT_ORDER[b];
+      if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+      if (idxA !== undefined) return -1;
+      if (idxB !== undefined) return 1;
+      return a.localeCompare(b);
+    })
+    .map(([category, items]) => ({ category, items }));
+}
+
+function measureDishCard(
+  ctx: CanvasRenderingContext2D,
+  dish: BrochureDish,
+  image: HTMLImageElement | null,
+  cardWidth: number,
+  options: PdfBrochureOptions,
+  palette: ThemePalette,
+  lang: Language
+): MeasuredCardLayout {
+  const t = TEXT[lang];
+  const pad = 22;
+  const photoSize = 236;
+  const gap = 24;
+  const textColWidth = cardWidth - pad * 2 - photoSize - gap;
+
+  const headingFontFamily = palette.serifHeading ? SERIF_FONT : SANS_FONT;
+
+  // Reserve price badge space on first row
+  let priceReserve = 0;
+  if (dish.price && dish.price.trim()) {
+    ctx.font = `700 17px ${SANS_FONT}`;
+    priceReserve = Math.ceil(ctx.measureText(dish.price.trim()).width) + 34;
+  }
+
+  ctx.font = `700 25px ${headingFontFamily}`;
+  const titleLines = wrapCanvasText(
+    ctx,
+    dish.name,
+    Math.max(180, textColWidth - priceReserve),
+    2
+  );
+
+  let y = pad;
+  y += Math.max(30, titleLines.length * 31) + 8;
+
+  ctx.font = `400 16.5px ${SANS_FONT}`;
+  const descLines = wrapCanvasText(ctx, dish.description || '', textColWidth, 4);
+  if (descLines.length > 0) {
+    y += descLines.length * 23 + 10;
+  }
+
+  const pills = options.includeBadges ? buildDishPills(dish, lang) : [];
+  const pillRowHeight = measurePillRowsHeight(ctx, pills, textColWidth);
+  if (pillRowHeight > 0) {
+    y += pillRowHeight + 10;
+  }
+
+  let ingredientsLines: string[] = [];
+  if (options.includeIngredients && dish.ingredients && dish.ingredients.length > 0) {
+    ctx.font = `500 14.5px ${SANS_FONT}`;
+    const ingString = `${t.ingredientsLabel}: ${dish.ingredients.join(', ')}`;
+    ingredientsLines = wrapCanvasText(ctx, ingString, textColWidth, 2);
+    if (ingredientsLines.length > 0) {
+      y += ingredientsLines.length * 20 + 8;
+    }
+  }
+
+  let nutritionText = '';
+  if (options.includeNutrition && dish.nutrition) {
+    const n = dish.nutrition;
+    nutritionText = `${t.nutritionKcal(n.calories)}  ·  ${t.nutritionProtein(n.proteinG)}  ·  ${t.nutritionCarbs(n.carbsG)}  ·  ${t.nutritionFats(n.fatG)}`;
+    y += 30 + 8;
+  }
+
+  let pairingPrimaryLines: string[] = [];
+  let pairingRationaleLines: string[] = [];
+  let pairingBoxHeight = 0;
+  if (
+    options.includePairings &&
+    dish.pairing &&
+    (dish.pairing.wine || dish.pairing.nonAlcoholic)
+  ) {
+    const pairParts: string[] = [];
+    if (dish.pairing.wine) {
+      pairParts.push(`🍷 ${t.winePairingLabel}: ${dish.pairing.wine}`);
+    }
+    if (dish.pairing.nonAlcoholic) {
+      pairParts.push(`🥂 ${t.nonAlcoholicPairingLabel}: ${dish.pairing.nonAlcoholic}`);
+    }
+    const innerWidth = textColWidth - 24;
+    ctx.font = `600 14px ${SANS_FONT}`;
+    pairingPrimaryLines = wrapCanvasText(ctx, pairParts.join('   •   '), innerWidth, 2);
+    if (dish.pairing.rationale) {
+      ctx.font = `italic 13.5px ${SANS_FONT}`;
+      pairingRationaleLines = wrapCanvasText(ctx, dish.pairing.rationale, innerWidth, 2);
+    }
+    pairingBoxHeight =
+      18 +
+      pairingPrimaryLines.length * 19 +
+      (pairingRationaleLines.length > 0 ? 4 + pairingRationaleLines.length * 18 : 0);
+    y += pairingBoxHeight + 6;
+  }
+
+  const height = Math.max(photoSize + pad * 2, y + pad - 4);
+
+  return {
+    dish,
+    image,
+    height,
+    titleLines,
+    descLines,
+    pills,
+    pillRowHeight,
+    ingredientsLines,
+    nutritionText,
+    pairingPrimaryLines,
+    pairingRationaleLines,
+    pairingBoxHeight,
+  };
+}
+
+function drawDishCard(
+  ctx: CanvasRenderingContext2D,
+  layout: MeasuredCardLayout,
+  x: number,
+  y: number,
+  cardWidth: number,
+  palette: ThemePalette,
+  lang: Language
+) {
+  const t = TEXT[lang];
+  const { dish, image, height } = layout;
+  const pad = 22;
+  const photoSize = 236;
+  const gap = 24;
+  const textX = x + pad + photoSize + gap;
+  const textColWidth = cardWidth - pad * 2 - photoSize - gap;
+  const headingFontFamily = palette.serifHeading ? SERIF_FONT : SANS_FONT;
+
+  // Card background & border
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.045)';
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 3;
+  drawRoundedRect(ctx, x, y, cardWidth, height, 18);
+  ctx.fillStyle = palette.cardBg;
+  ctx.fill();
+  ctx.restore();
+
+  drawRoundedRect(ctx, x, y, cardWidth, height, 18);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = palette.cardBorder;
+  ctx.stroke();
+
+  // Photo box (vertically centered when card grows tall)
+  const photoX = x + pad;
+  const photoY = y + Math.round((height - photoSize) / 2);
+
+  if (image) {
+    drawCoverImage(ctx, image, photoX, photoY, photoSize, photoSize, 14);
+    drawRoundedRect(ctx, photoX, photoY, photoSize, photoSize, 14);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+    ctx.stroke();
+  } else {
+    drawRoundedRect(ctx, photoX, photoY, photoSize, photoSize, 14);
+    ctx.fillStyle = palette.photoBg;
+    ctx.fill();
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = palette.cardBorder;
+    ctx.stroke();
+
+    // Minimalist plate circle inside placeholder
+    ctx.beginPath();
+    ctx.arc(photoX + photoSize / 2, photoY + photoSize / 2 - 12, 34, 0, Math.PI * 2);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = palette.mutedText;
+    ctx.globalAlpha = 0.4;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = palette.mutedText;
+    ctx.font = `600 13px ${SANS_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(t.pdfBrochure.noPhotoLabel, photoX + photoSize / 2, photoY + photoSize / 2 + 38);
+    ctx.textAlign = 'left';
+  }
+
+  let cursorY = y + pad;
+
+  // Price badge (top-right)
+  if (dish.price && dish.price.trim()) {
+    const priceText = dish.price.trim();
+    ctx.font = `700 17px ${SANS_FONT}`;
+    const priceW = Math.ceil(ctx.measureText(priceText).width) + 24;
+    const priceH = 30;
+    const priceX = x + cardWidth - pad - priceW;
+    const priceY = cursorY;
+
+    drawRoundedRect(ctx, priceX, priceY, priceW, priceH, 15);
+    ctx.fillStyle = palette.priceBg;
+    ctx.fill();
+
+    ctx.fillStyle = palette.priceText;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(priceText, priceX + priceW / 2, priceY + priceH / 2 + 0.5);
+    ctx.textAlign = 'left';
+  }
+
+  // Dish title
+  ctx.fillStyle = palette.primaryText;
+  ctx.font = `700 25px ${headingFontFamily}`;
+  ctx.textBaseline = 'top';
+  for (let i = 0; i < layout.titleLines.length; i++) {
+    ctx.fillText(layout.titleLines[i], textX, cursorY + i * 31);
+  }
+  cursorY += Math.max(30, layout.titleLines.length * 31) + 8;
+
+  // Description
+  if (layout.descLines.length > 0) {
+    ctx.fillStyle = palette.secondaryText;
+    ctx.font = `400 16.5px ${SANS_FONT}`;
+    ctx.textBaseline = 'top';
+    for (let i = 0; i < layout.descLines.length; i++) {
+      ctx.fillText(layout.descLines[i], textX, cursorY + i * 23);
+    }
+    cursorY += layout.descLines.length * 23 + 10;
+  }
+
+  // Badges (dietary, spice, allergens)
+  if (layout.pills.length > 0) {
+    const drawnH = drawPillRows(ctx, layout.pills, textX, cursorY, textColWidth);
+    cursorY += drawnH + 10;
+  }
+
+  // Ingredients
+  if (layout.ingredientsLines.length > 0) {
+    ctx.fillStyle = palette.mutedText;
+    ctx.font = `500 14.5px ${SANS_FONT}`;
+    ctx.textBaseline = 'top';
+    for (let i = 0; i < layout.ingredientsLines.length; i++) {
+      ctx.fillText(layout.ingredientsLines[i], textX, cursorY + i * 20);
+    }
+    cursorY += layout.ingredientsLines.length * 20 + 8;
+  }
+
+  // Nutrition summary pill
+  if (layout.nutritionText) {
+    ctx.font = `600 13.5px ${SANS_FONT}`;
+    const nutW = Math.min(textColWidth, Math.ceil(ctx.measureText(layout.nutritionText).width) + 22);
+    const nutH = 26;
+    drawRoundedRect(ctx, textX, cursorY, nutW, nutH, 8);
+    ctx.fillStyle = palette.nutritionBg;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.nutritionBorder;
+    ctx.stroke();
+
+    ctx.fillStyle = palette.secondaryText;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(layout.nutritionText, textX + 11, cursorY + nutH / 2 + 0.5);
+    cursorY += 30 + 8;
+  }
+
+  // Wine & beverage pairing callout
+  if (layout.pairingBoxHeight > 0) {
+    drawRoundedRect(ctx, textX, cursorY, textColWidth, layout.pairingBoxHeight, 10);
+    ctx.fillStyle = palette.pairingBg;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.pairingBorder;
+    ctx.stroke();
+
+    let pairY = cursorY + 9;
+    ctx.fillStyle = palette.pairingAccent;
+    ctx.font = `600 14px ${SANS_FONT}`;
+    ctx.textBaseline = 'top';
+    for (let i = 0; i < layout.pairingPrimaryLines.length; i++) {
+      ctx.fillText(layout.pairingPrimaryLines[i], textX + 12, pairY + i * 19);
+    }
+    pairY += layout.pairingPrimaryLines.length * 19;
+
+    if (layout.pairingRationaleLines.length > 0) {
+      pairY += 4;
+      ctx.fillStyle = palette.secondaryText;
+      ctx.font = `italic 13.5px ${SANS_FONT}`;
+      for (let i = 0; i < layout.pairingRationaleLines.length; i++) {
+        ctx.fillText(layout.pairingRationaleLines[i], textX + 12, pairY + i * 18);
+      }
+    }
+  }
+}
+
+function drawMasthead(
+  ctx: CanvasRenderingContext2D,
+  widthPx: number,
+  marginX: number,
+  options: PdfBrochureOptions,
+  palette: ThemePalette,
+  logoImage: HTMLImageElement | null,
+  dishCount: number,
+  photoCount: number,
+  lang: Language
+): number {
+  const t = TEXT[lang];
+  const headingFont = palette.serifHeading ? SERIF_FONT : SANS_FONT;
+  const mastheadTop = 44;
+  const mastheadW = widthPx - marginX * 2;
+  const mastheadH = logoImage ? 236 : 210;
+
+  drawRoundedRect(ctx, marginX, mastheadTop, mastheadW, mastheadH, 20);
+  ctx.fillStyle = palette.mastheadBg;
+  ctx.fill();
+
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = palette.mastheadBorder;
+  ctx.stroke();
+
+  // Inner double border accent for classic / noir
+  if (options.theme !== 'modern') {
+    drawRoundedRect(ctx, marginX + 8, mastheadTop + 8, mastheadW - 16, mastheadH - 16, 14);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.mastheadAccent;
+    ctx.globalAlpha = 0.45;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  const centerX = widthPx / 2;
+  let cursorY = mastheadTop + 26;
+
+  if (logoImage) {
+    const maxLogoH = 44;
+    const aspect = (logoImage.naturalWidth || 1) / Math.max(1, logoImage.naturalHeight || 1);
+    const drawH = maxLogoH;
+    const drawW = Math.min(120, Math.round(drawH * aspect));
+    ctx.drawImage(logoImage, centerX - drawW / 2, cursorY, drawW, drawH);
+    cursorY += drawH + 10;
+  } else {
+    cursorY += 4;
+  }
+
+  // Kicker
+  ctx.fillStyle = palette.mastheadAccent;
+  ctx.font = `700 12.5px ${SANS_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText(t.pdfBrochure.coverKicker, centerX, cursorY);
+  cursorY += 24;
+
+  // Restaurant Name
+  const titleText = options.restaurantName.trim() || t.qrModal.defaultRestaurantName;
+  ctx.fillStyle = palette.mastheadText;
+  ctx.font = `700 42px ${headingFont}`;
+  const fittedTitleLines = wrapCanvasText(ctx, titleText, mastheadW - 80, 1);
+  ctx.fillText(fittedTitleLines[0] || titleText, centerX, cursorY);
+  cursorY += 52;
+
+  // Subtitle
+  const subText = options.subtitle.trim() || t.qrModal.defaultSubtitle;
+  ctx.fillStyle = palette.mastheadSubtext;
+  ctx.font = `italic 18px ${headingFont}`;
+  const fittedSubLines = wrapCanvasText(ctx, subText, mastheadW - 100, 1);
+  ctx.fillText(fittedSubLines[0] || subText, centerX, cursorY);
+  cursorY += 34;
+
+  // Metadata summary line
+  const dateStr = new Date().toLocaleDateString(lang === 'zh' ? 'zh-CN' : 'en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+  const statsText = `${t.qrModal.statsSummary(dishCount, photoCount)}  •  ${dateStr}`;
+  ctx.fillStyle = palette.mastheadSubtext;
+  ctx.font = `600 13.5px ${SANS_FONT}`;
+  ctx.fillText(statsText, centerX, cursorY);
+
+  ctx.textAlign = 'left';
+  return mastheadTop + mastheadH + 28;
+}
+
+function drawRunningHeader(
+  ctx: CanvasRenderingContext2D,
+  widthPx: number,
+  marginX: number,
+  restaurantName: string,
+  sectionHint: string,
+  palette: ThemePalette
+) {
+  const y = 44;
+  ctx.fillStyle = palette.mutedText;
+  ctx.font = `600 13px ${SANS_FONT}`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText(restaurantName, marginX, y);
+
+  if (sectionHint) {
+    ctx.textAlign = 'right';
+    ctx.fillText(sectionHint, widthPx - marginX, y);
+  }
+  ctx.textAlign = 'left';
+
+  ctx.beginPath();
+  ctx.moveTo(marginX, 66);
+  ctx.lineTo(widthPx - marginX, 66);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = palette.cardBorder;
+  ctx.stroke();
+}
+
+function drawPageFooter(
+  ctx: CanvasRenderingContext2D,
+  widthPx: number,
+  heightPx: number,
+  marginX: number,
+  restaurantName: string,
+  pageNumber: number,
+  totalPages: number,
+  palette: ThemePalette,
+  lang: Language
+) {
+  const t = TEXT[lang];
+  const ruleY = heightPx - 76;
+  ctx.beginPath();
+  ctx.moveTo(marginX, ruleY);
+  ctx.lineTo(widthPx - marginX, ruleY);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = palette.cardBorder;
+  ctx.stroke();
+
+  const textY = heightPx - 48;
+  ctx.fillStyle = palette.mutedText;
+  ctx.font = `500 13px ${SANS_FONT}`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText(restaurantName, marginX, textY);
+
+  ctx.textAlign = 'right';
+  ctx.font = `600 13px ${SANS_FONT}`;
+  ctx.fillText(t.pdfBrochure.pageOf(pageNumber, totalPages), widthPx - marginX, textY);
+  ctx.textAlign = 'left';
+}
+
+function drawSectionHeader(
+  ctx: CanvasRenderingContext2D,
+  title: string,
+  count: number,
+  x: number,
+  y: number,
+  width: number,
+  palette: ThemePalette,
+  lang: Language
+) {
+  const headingFont = palette.serifHeading ? SERIF_FONT : SANS_FONT;
+  const countLabel = TEXT[lang].itemsCount(count);
+
+  ctx.fillStyle = palette.sectionText;
+  ctx.font = `700 22px ${headingFont}`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText(title.toUpperCase(), x, y + 18);
+
+  const titleW = ctx.measureText(title.toUpperCase()).width;
+
+  ctx.fillStyle = palette.mutedText;
+  ctx.font = `600 13px ${SANS_FONT}`;
+  ctx.textAlign = 'right';
+  ctx.fillText(countLabel, x + width, y + 18);
+  const countW = ctx.measureText(countLabel).width;
+  ctx.textAlign = 'left';
+
+  // Decorative hairline bridging title and item count
+  const lineStart = x + titleW + 18;
+  const lineEnd = x + width - countW - 18;
+  if (lineEnd > lineStart + 24) {
+    ctx.beginPath();
+    ctx.moveTo(lineStart, y + 18);
+    ctx.lineTo(lineEnd, y + 18);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = palette.sectionRule;
+    ctx.stroke();
+  }
+}
+
+export async function renderBrochurePages(
+  dishes: BrochureDish[],
+  options: PdfBrochureOptions,
+  lang: Language
+): Promise<RenderedBrochure> {
+  const t = TEXT[lang];
+  const { widthPx, heightPx, widthMm, heightMm } = getPaperDimensions(options.paperSize);
+  const palette = THEME_PALETTES[options.theme];
+  const marginX = 74;
+  const contentWidth = widthPx - marginX * 2;
+  const maxContentBottom = heightPx - 98;
+  const cardGap = 18;
+  const sectionHeaderH = 44;
+
+  // Prepare dish images (optionally watermarked) & optional logo
+  const shouldWatermark =
+    options.applyWatermark && isWatermarkActive(options.watermarkSettings);
+
+  const [dishImages, logoImage] = await Promise.all([
+    Promise.all(
+      dishes.map(async (dish) => {
+        if (!dish.imageUrl) return null;
+        try {
+          const sourceUrl = shouldWatermark
+            ? await applyWatermarkToDataUrl(dish.imageUrl, options.watermarkSettings)
+            : dish.imageUrl;
+          return await loadImage(sourceUrl);
+        } catch {
+          return null;
+        }
+      })
+    ),
+    (async () => {
+      if (!options.watermarkSettings.logoDataUrl) return null;
+      try {
+        return await loadImage(options.watermarkSettings.logoDataUrl);
+      } catch {
+        return null;
+      }
+    })(),
+  ]);
+
+  const imageByDishId = new Map<string, HTMLImageElement | null>();
+  dishes.forEach((dish, idx) => {
+    imageByDishId.set(dish.id, dishImages[idx]);
+  });
+
+  // Offscreen scratch canvas for accurate text measurement
+  const measureCanvas = document.createElement('canvas');
+  measureCanvas.width = widthPx;
+  measureCanvas.height = heightPx;
+  const mCtx = measureCanvas.getContext('2d');
+  if (!mCtx) {
+    throw new Error('Canvas 2D context unavailable');
+  }
+
+  const sections = groupDishesBySection(dishes);
+  const layoutBySection: Array<{
+    sectionLabel: string;
+    cards: MeasuredCardLayout[];
+  }> = sections.map((sec) => ({
+    sectionLabel: getCategoryLabel(sec.category, lang),
+    cards: sec.items.map((dish) =>
+      measureDishCard(
+        mCtx,
+        dish,
+        imageByDishId.get(dish.id) || null,
+        contentWidth,
+        options,
+        palette,
+        lang
+      )
+    ),
+  }));
+
+  // Paginate layout blocks with orphan section header protection
+  const photoCount = dishes.filter((d) => Boolean(d.imageUrl)).length;
+  const restaurantTitle =
+    options.restaurantName.trim() || t.qrModal.defaultRestaurantName;
+
+  interface PageSpec {
+    isFirst: boolean;
+    sectionHint: string;
+    blocks: Array<LayoutBlock & { y: number }>;
+  }
+
+  const pages: PageSpec[] = [];
+  const firstPageStartY = 44 + (logoImage ? 236 : 210) + 28;
+  const nextPageStartY = 92;
+
+  let currentPage: PageSpec = {
+    isFirst: true,
+    sectionHint: layoutBySection[0]?.sectionLabel || '',
+    blocks: [],
+  };
+  let cursorY = firstPageStartY;
+
+  const pushNewPage = (hint: string) => {
+    pages.push(currentPage);
+    currentPage = {
+      isFirst: false,
+      sectionHint: hint,
+      blocks: [],
+    };
+    cursorY = nextPageStartY;
+  };
+
+  for (const sec of layoutBySection) {
+    const firstCardH = sec.cards[0]?.height || 0;
+    const minSectionSpace = sectionHeaderH + 8 + firstCardH;
+
+    if (
+      currentPage.blocks.length > 0 &&
+      cursorY + minSectionSpace > maxContentBottom
+    ) {
+      pushNewPage(sec.sectionLabel);
+    } else if (cursorY > nextPageStartY && currentPage.blocks.length > 0) {
+      cursorY += 10;
+    }
+
+    currentPage.blocks.push({
+      type: 'section',
+      title: sec.sectionLabel,
+      count: sec.cards.length,
+      height: sectionHeaderH,
+      y: cursorY,
+    });
+    cursorY += sectionHeaderH + 8;
+
+    for (const card of sec.cards) {
+      if (
+        currentPage.blocks.length > 0 &&
+        cursorY + card.height > maxContentBottom
+      ) {
+        pushNewPage(sec.sectionLabel);
+      }
+
+      currentPage.blocks.push({
+        type: 'dish',
+        layout: card,
+        height: card.height,
+        y: cursorY,
+      });
+      cursorY += card.height + cardGap;
+    }
+  }
+
+  if (currentPage.blocks.length > 0 || pages.length === 0) {
+    pages.push(currentPage);
+  }
+
+  // Render each page to JPEG data URL
+  const totalPages = pages.length;
+  const pageDataUrls: string[] = [];
+
+  for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+    const spec = pages[pageIdx];
+    const pageCanvas = document.createElement('canvas');
+    pageCanvas.width = widthPx;
+    pageCanvas.height = heightPx;
+    const ctx = pageCanvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context unavailable');
+    }
+
+    // Page background
+    ctx.fillStyle = palette.pageBg;
+    ctx.fillRect(0, 0, widthPx, heightPx);
+
+    if (spec.isFirst) {
+      drawMasthead(
+        ctx,
+        widthPx,
+        marginX,
+        options,
+        palette,
+        logoImage,
+        dishes.length,
+        photoCount,
+        lang
+      );
+    } else {
+      drawRunningHeader(
+        ctx,
+        widthPx,
+        marginX,
+        restaurantTitle,
+        spec.sectionHint,
+        palette
+      );
+    }
+
+    for (const block of spec.blocks) {
+      if (block.type === 'section') {
+        drawSectionHeader(
+          ctx,
+          block.title,
+          block.count,
+          marginX,
+          block.y,
+          contentWidth,
+          palette,
+          lang
+        );
+      } else {
+        drawDishCard(
+          ctx,
+          block.layout,
+          marginX,
+          block.y,
+          contentWidth,
+          palette,
+          lang
+        );
+      }
+    }
+
+    drawPageFooter(
+      ctx,
+      widthPx,
+      heightPx,
+      marginX,
+      restaurantTitle,
+      pageIdx + 1,
+      totalPages,
+      palette,
+      lang
+    );
+
+    pageDataUrls.push(pageCanvas.toDataURL('image/jpeg', 0.92));
+  }
+
+  return {
+    pageDataUrls,
+    pageCount: totalPages,
+    paperSize: options.paperSize,
+    widthMm,
+    heightMm,
+    widthPx,
+    heightPx,
+  };
+}
+
+export function downloadBrochurePdf(
+  rendered: RenderedBrochure,
+  restaurantName: string
+): string {
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: rendered.paperSize === 'a4' ? 'a4' : 'letter',
+    compress: true,
+  });
+
+  rendered.pageDataUrls.forEach((dataUrl, idx) => {
+    if (idx > 0) {
+      pdf.addPage();
+    }
+    pdf.addImage(
+      dataUrl,
+      'JPEG',
+      0,
+      0,
+      rendered.widthMm,
+      rendered.heightMm,
+      undefined,
+      'FAST'
+    );
+  });
+
+  const safeSlug =
+    restaurantName
+      .trim()
+      .replace(/[/\\?%*:|"<>]/g, '-')
+      .replace(/\s+/g, '-') || 'Menu';
+  const fileName = `${safeSlug}-Brochure-${new Date().toISOString().slice(0, 10)}.pdf`;
+  pdf.save(fileName);
+  return fileName;
+}
+
+export async function printBrochurePages(
+  rendered: RenderedBrochure,
+  documentTitle: string
+): Promise<void> {
+  if (typeof document === 'undefined') return;
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow?.document;
+  if (!doc || !iframe.contentWindow) {
+    document.body.removeChild(iframe);
+    throw new Error('Could not initialize print frame');
+  }
+
+  const cssSize = rendered.paperSize === 'a4' ? 'A4 portrait' : 'letter portrait';
+
+  doc.title = documentTitle;
+  const styleEl = doc.createElement('style');
+  styleEl.textContent = [
+    `@page { size: ${cssSize}; margin: 0; }`,
+    '* { box-sizing: border-box; }',
+    'html, body { margin: 0; padding: 0; background: #fff; }',
+    '.page { width: 100%; height: 100vh; page-break-after: always; break-after: page; display: flex; align-items: center; justify-content: center; overflow: hidden; }',
+    '.page.last { page-break-after: auto; break-after: auto; }',
+    'img { width: 100%; height: 100%; object-fit: contain; display: block; }',
+  ].join('\n');
+  doc.head.replaceChildren(styleEl);
+
+  const pageNodes: HTMLElement[] = [];
+  rendered.pageDataUrls.forEach((url, i) => {
+    if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(url)) {
+      return;
+    }
+    const pageDiv = doc.createElement('div');
+    pageDiv.className =
+      i === rendered.pageDataUrls.length - 1 ? 'page last' : 'page';
+    const imgEl = doc.createElement('img');
+    imgEl.src = url;
+    imgEl.alt = `Page ${i + 1}`;
+    pageDiv.appendChild(imgEl);
+    pageNodes.push(pageDiv);
+  });
+  doc.body.replaceChildren(...pageNodes);
+
+  // Wait for embedded images inside iframe to decode
+  const imgs = Array.from(doc.querySelectorAll('img'));
+  await Promise.all(
+    imgs.map((img) =>
+      img.complete
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            img.onload = () => resolve();
+            img.onerror = () => resolve();
+          })
+    )
+  );
+
+  await new Promise((r) => setTimeout(r, 80));
+
+  try {
+    iframe.contentWindow.focus();
+    iframe.contentWindow.print();
+  } finally {
+    setTimeout(() => {
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    }, 1500);
+  }
+}
