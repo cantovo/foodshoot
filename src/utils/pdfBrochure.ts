@@ -4,6 +4,7 @@
  */
 
 import { jsPDF } from 'jspdf';
+import QRCode from 'qrcode';
 import {
   getAllergenLabel,
   getCategoryLabel,
@@ -48,6 +49,25 @@ export interface PdfBrochureOptions {
   includePairings: boolean;
   applyWatermark: boolean;
   watermarkSettings: WatermarkSettings;
+  includeQrCode?: boolean;
+  qrCodeUrl?: string;
+}
+
+export interface BrochureLinkArea {
+  pageIndex: number;
+  xMm: number;
+  yMm: number;
+  wMm: number;
+  hMm: number;
+  url: string;
+}
+
+export interface BrochureQrPlacement {
+  pageIndex: number;
+  xMm: number;
+  yMm: number;
+  sizeMm: number;
+  url: string;
 }
 
 export interface RenderedBrochure {
@@ -58,6 +78,10 @@ export interface RenderedBrochure {
   heightMm: number;
   widthPx: number;
   heightPx: number;
+  hasQrCode: boolean;
+  qrCodeUrl: string;
+  linkAreas?: BrochureLinkArea[];
+  qrPlacements?: BrochureQrPlacement[];
 }
 
 interface ThemePalette {
@@ -211,11 +235,80 @@ function getPaperDimensions(paperSize: BrochurePaperSize) {
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Failed to load brochure image'));
     img.src = src;
   });
+}
+
+function getSafeClickableUrl(raw?: string): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : /^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(trimmed)
+      ? `https://${trimmed}`
+      : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+interface QrMatrix {
+  size: number;
+  get: (row: number, col: number) => number;
+}
+
+function createBrochureQrMatrix(url?: string): QrMatrix | null {
+  const trimmed = url?.trim();
+  if (!trimmed) return null;
+  try {
+    const qr = QRCode.create(trimmed, { errorCorrectionLevel: 'M' });
+    if (!qr?.modules || qr.modules.size <= 0) return null;
+    return qr.modules;
+  } catch (err) {
+    console.error('Failed to generate brochure QR matrix:', err);
+    return null;
+  }
+}
+
+function drawQrMatrix(
+  ctx: CanvasRenderingContext2D,
+  matrix: QrMatrix,
+  x: number,
+  y: number,
+  size: number
+) {
+  const quiet = 2;
+  const totalModules = matrix.size + quiet * 2;
+  const cell = size / totalModules;
+
+  ctx.save();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(x, y, size, size);
+
+  ctx.fillStyle = '#111111';
+  for (let row = 0; row < matrix.size; row++) {
+    for (let col = 0; col < matrix.size; col++) {
+      if (matrix.get(row, col)) {
+        const px = Math.floor(x + (col + quiet) * cell);
+        const py = Math.floor(y + (row + quiet) * cell);
+        const pw = Math.ceil(x + (col + quiet + 1) * cell) - px;
+        const ph = Math.ceil(y + (row + quiet + 1) * cell) - py;
+        ctx.fillRect(px, py, Math.max(1, pw), Math.max(1, ph));
+      }
+    }
+  }
+  ctx.restore();
 }
 
 function drawRoundedRect(
@@ -785,6 +878,13 @@ function drawDishCard(
   }
 }
 
+function getMastheadHeight(hasLogo: boolean, hasQr: boolean): number {
+  if (hasQr) {
+    return hasLogo ? 248 : 228;
+  }
+  return hasLogo ? 236 : 210;
+}
+
 function drawMasthead(
   ctx: CanvasRenderingContext2D,
   widthPx: number,
@@ -792,15 +892,20 @@ function drawMasthead(
   options: PdfBrochureOptions,
   palette: ThemePalette,
   logoImage: HTMLImageElement | null,
+  qrMatrix: QrMatrix | null,
   dishCount: number,
   photoCount: number,
   lang: Language
-): number {
+): {
+  nextY: number;
+  qrRectPx?: { x: number; y: number; w: number; h: number };
+  qrCodeBoxPx?: { x: number; y: number; size: number };
+} {
   const t = TEXT[lang];
   const headingFont = palette.serifHeading ? SERIF_FONT : SANS_FONT;
   const mastheadTop = 44;
   const mastheadW = widthPx - marginX * 2;
-  const mastheadH = logoImage ? 236 : 210;
+  const mastheadH = getMastheadHeight(Boolean(logoImage), Boolean(qrMatrix));
 
   drawRoundedRect(ctx, marginX, mastheadTop, mastheadW, mastheadH, 20);
   ctx.fillStyle = palette.mastheadBg;
@@ -818,6 +923,94 @@ function drawMasthead(
     ctx.globalAlpha = 0.45;
     ctx.stroke();
     ctx.globalAlpha = 1;
+  }
+
+  const titleText = options.restaurantName.trim() || t.qrModal.defaultRestaurantName;
+  const subText = options.subtitle.trim() || t.qrModal.defaultSubtitle;
+  const dateStr = new Date().toLocaleDateString(lang === 'zh' ? 'zh-CN' : 'en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+  const statsText = `${t.qrModal.statsSummary(dishCount, photoCount)}  •  ${dateStr}`;
+
+  if (qrMatrix) {
+    // Editorial two-column masthead: brand info on left, crisp scannable QR card on right
+    const qrCardW = 176;
+    const qrCardH = mastheadH - 32;
+    const qrCardX = marginX + mastheadW - qrCardW - 22;
+    const qrCardY = mastheadTop + Math.round((mastheadH - qrCardH) / 2);
+
+    drawRoundedRect(ctx, qrCardX, qrCardY, qrCardW, qrCardH, 14);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = options.theme === 'modern' ? '#E4E4E7' : palette.mastheadAccent;
+    ctx.globalAlpha = options.theme === 'modern' ? 1 : 0.6;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    const qrSize = 136;
+    const qrX = qrCardX + Math.round((qrCardW - qrSize) / 2);
+    const qrY = qrCardY + 10;
+
+    drawQrMatrix(ctx, qrMatrix, qrX, qrY, qrSize);
+
+    const qrCenterX = qrCardX + qrCardW / 2;
+    const labelY = qrY + qrSize + 8;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#18181B';
+    ctx.font = `700 12.5px ${SANS_FONT}`;
+    ctx.fillText(t.pdfBrochure.qrScanLabel, qrCenterX, labelY);
+
+    ctx.fillStyle = '#71717A';
+    ctx.font = `500 10.5px ${SANS_FONT}`;
+    ctx.fillText(t.pdfBrochure.qrScanHint, qrCenterX, labelY + 18);
+
+    // Left text column
+    const textLeftX = marginX + 36;
+    const textMaxW = qrCardX - textLeftX - 28;
+    let cursorY = mastheadTop + (logoImage ? 24 : 32);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+
+    if (logoImage) {
+      const maxLogoH = 40;
+      const aspect = (logoImage.naturalWidth || 1) / Math.max(1, logoImage.naturalHeight || 1);
+      const drawH = maxLogoH;
+      const drawW = Math.min(120, Math.round(drawH * aspect));
+      ctx.drawImage(logoImage, textLeftX, cursorY, drawW, drawH);
+      cursorY += drawH + 12;
+    }
+
+    ctx.fillStyle = palette.mastheadAccent;
+    ctx.font = `700 12.5px ${SANS_FONT}`;
+    ctx.fillText(t.pdfBrochure.coverKicker, textLeftX, cursorY);
+    cursorY += 24;
+
+    ctx.fillStyle = palette.mastheadText;
+    ctx.font = `700 ${logoImage ? 38 : 40}px ${headingFont}`;
+    const fittedTitleLines = wrapCanvasText(ctx, titleText, textMaxW, 1);
+    ctx.fillText(fittedTitleLines[0] || titleText, textLeftX, cursorY);
+    cursorY += logoImage ? 48 : 52;
+
+    ctx.fillStyle = palette.mastheadSubtext;
+    ctx.font = `italic 17.5px ${headingFont}`;
+    const fittedSubLines = wrapCanvasText(ctx, subText, textMaxW, 1);
+    ctx.fillText(fittedSubLines[0] || subText, textLeftX, cursorY);
+    cursorY += 32;
+
+    ctx.fillStyle = palette.mastheadSubtext;
+    ctx.font = `600 13.5px ${SANS_FONT}`;
+    ctx.fillText(statsText, textLeftX, cursorY);
+
+    return {
+      nextY: mastheadTop + mastheadH + 28,
+      qrRectPx: { x: qrCardX, y: qrCardY, w: qrCardW, h: qrCardH },
+      qrCodeBoxPx: { x: qrX, y: qrY, size: qrSize },
+    };
   }
 
   const centerX = widthPx / 2;
@@ -843,7 +1036,6 @@ function drawMasthead(
   cursorY += 24;
 
   // Restaurant Name
-  const titleText = options.restaurantName.trim() || t.qrModal.defaultRestaurantName;
   ctx.fillStyle = palette.mastheadText;
   ctx.font = `700 42px ${headingFont}`;
   const fittedTitleLines = wrapCanvasText(ctx, titleText, mastheadW - 80, 1);
@@ -851,7 +1043,6 @@ function drawMasthead(
   cursorY += 52;
 
   // Subtitle
-  const subText = options.subtitle.trim() || t.qrModal.defaultSubtitle;
   ctx.fillStyle = palette.mastheadSubtext;
   ctx.font = `italic 18px ${headingFont}`;
   const fittedSubLines = wrapCanvasText(ctx, subText, mastheadW - 100, 1);
@@ -859,18 +1050,108 @@ function drawMasthead(
   cursorY += 34;
 
   // Metadata summary line
-  const dateStr = new Date().toLocaleDateString(lang === 'zh' ? 'zh-CN' : 'en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
-  const statsText = `${t.qrModal.statsSummary(dishCount, photoCount)}  •  ${dateStr}`;
   ctx.fillStyle = palette.mastheadSubtext;
   ctx.font = `600 13.5px ${SANS_FONT}`;
   ctx.fillText(statsText, centerX, cursorY);
 
   ctx.textAlign = 'left';
-  return mastheadTop + mastheadH + 28;
+  return { nextY: mastheadTop + mastheadH + 28 };
+}
+
+const CLOSING_QR_BANNER_HEIGHT = 152;
+
+function drawClosingQrBanner(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  qrMatrix: QrMatrix,
+  qrUrl: string,
+  palette: ThemePalette,
+  lang: Language
+): {
+  linkRectPx: { x: number; y: number; w: number; h: number };
+  qrCodeBoxPx: { x: number; y: number; size: number };
+} {
+  const t = TEXT[lang];
+  const headingFont = palette.serifHeading ? SERIF_FONT : SANS_FONT;
+  const h = CLOSING_QR_BANNER_HEIGHT;
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.04)';
+  ctx.shadowBlur = 10;
+  ctx.shadowOffsetY = 2;
+  drawRoundedRect(ctx, x, y, width, h, 18);
+  ctx.fillStyle = palette.cardBg;
+  ctx.fill();
+  ctx.restore();
+
+  drawRoundedRect(ctx, x, y, width, h, 18);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = palette.cardBorder;
+  ctx.stroke();
+
+  // Left accent bar
+  ctx.save();
+  drawRoundedRect(ctx, x, y, width, h, 18);
+  ctx.clip();
+  ctx.fillStyle = palette.mastheadAccent;
+  ctx.fillRect(x, y, 7, h);
+  ctx.restore();
+
+  // Right QR frame
+  const qrBoxSize = 124;
+  const qrBoxX = x + width - qrBoxSize - 18;
+  const qrBoxY = y + Math.round((h - qrBoxSize) / 2);
+
+  drawRoundedRect(ctx, qrBoxX, qrBoxY, qrBoxSize, qrBoxSize, 12);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = palette.cardBorder;
+  ctx.stroke();
+
+  const qrSize = 110;
+  const qrX = qrBoxX + Math.round((qrBoxSize - qrSize) / 2);
+  const qrY = qrBoxY + Math.round((qrBoxSize - qrSize) / 2);
+  drawQrMatrix(ctx, qrMatrix, qrX, qrY, qrSize);
+
+  // Left text content
+  const textX = x + 30;
+  const textMaxW = qrBoxX - textX - 24;
+  let cursorY = y + 20;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = palette.mastheadAccent;
+  ctx.font = `700 11.5px ${SANS_FONT}`;
+  ctx.fillText(t.pdfBrochure.qrBannerKicker, textX, cursorY);
+  cursorY += 20;
+
+  ctx.fillStyle = palette.primaryText;
+  ctx.font = `700 20px ${headingFont}`;
+  const titleLines = wrapCanvasText(ctx, t.pdfBrochure.qrBannerTitle, textMaxW, 1);
+  ctx.fillText(titleLines[0] || t.pdfBrochure.qrBannerTitle, textX, cursorY);
+  cursorY += 28;
+
+  ctx.fillStyle = palette.secondaryText;
+  ctx.font = `400 14px ${SANS_FONT}`;
+  const descLines = wrapCanvasText(ctx, t.pdfBrochure.qrBannerDesc, textMaxW, 2);
+  for (let i = 0; i < descLines.length; i++) {
+    ctx.fillText(descLines[i], textX, cursorY + i * 19);
+  }
+  cursorY += descLines.length * 19 + 8;
+
+  const displayUrl = qrUrl.replace(/^https?:\/\//i, '');
+  ctx.fillStyle = palette.mutedText;
+  ctx.font = `500 12px monospace`;
+  const urlLines = wrapCanvasText(ctx, displayUrl, textMaxW, 1);
+  ctx.fillText(urlLines[0] || displayUrl, textX, cursorY);
+
+  return {
+    linkRectPx: { x: qrBoxX, y: qrBoxY, w: qrBoxSize, h: qrBoxSize },
+    qrCodeBoxPx: { x: qrX, y: qrY, size: qrSize },
+  };
 }
 
 function drawRunningHeader(
@@ -994,6 +1275,9 @@ export async function renderBrochurePages(
   const shouldWatermark =
     options.applyWatermark && isWatermarkActive(options.watermarkSettings);
 
+  const effectiveQrUrl = options.includeQrCode ? options.qrCodeUrl?.trim() || '' : '';
+  const qrMatrix = createBrochureQrMatrix(effectiveQrUrl);
+
   const [dishImages, logoImage] = await Promise.all([
     Promise.all(
       dishes.map(async (dish) => {
@@ -1060,25 +1344,29 @@ export async function renderBrochurePages(
     isFirst: boolean;
     sectionHint: string;
     blocks: Array<LayoutBlock & { y: number }>;
+    endY: number;
   }
 
   const pages: PageSpec[] = [];
-  const firstPageStartY = 44 + (logoImage ? 236 : 210) + 28;
+  const firstPageStartY = 44 + getMastheadHeight(Boolean(logoImage), Boolean(qrMatrix)) + 28;
   const nextPageStartY = 92;
 
   let currentPage: PageSpec = {
     isFirst: true,
     sectionHint: layoutBySection[0]?.sectionLabel || '',
     blocks: [],
+    endY: firstPageStartY,
   };
   let cursorY = firstPageStartY;
 
   const pushNewPage = (hint: string) => {
+    currentPage.endY = cursorY;
     pages.push(currentPage);
     currentPage = {
       isFirst: false,
       sectionHint: hint,
       blocks: [],
+      endY: nextPageStartY,
     };
     cursorY = nextPageStartY;
   };
@@ -1124,12 +1412,42 @@ export async function renderBrochurePages(
   }
 
   if (currentPage.blocks.length > 0 || pages.length === 0) {
+    currentPage.endY = cursorY;
     pages.push(currentPage);
   }
 
   // Render each page to JPEG data URL
   const totalPages = pages.length;
   const pageDataUrls: string[] = [];
+  const linkAreas: BrochureLinkArea[] = [];
+  const qrPlacements: BrochureQrPlacement[] = [];
+  const clickableQrUrl = getSafeClickableUrl(effectiveQrUrl);
+
+  const registerQrAnnotations = (
+    pageIndex: number,
+    linkRectPx?: { x: number; y: number; w: number; h: number },
+    qrCodeBoxPx?: { x: number; y: number; size: number }
+  ) => {
+    if (linkRectPx && clickableQrUrl) {
+      linkAreas.push({
+        pageIndex,
+        xMm: (linkRectPx.x / widthPx) * widthMm,
+        yMm: (linkRectPx.y / heightPx) * heightMm,
+        wMm: (linkRectPx.w / widthPx) * widthMm,
+        hMm: (linkRectPx.h / heightPx) * heightMm,
+        url: clickableQrUrl,
+      });
+    }
+    if (qrCodeBoxPx && effectiveQrUrl) {
+      qrPlacements.push({
+        pageIndex,
+        xMm: (qrCodeBoxPx.x / widthPx) * widthMm,
+        yMm: (qrCodeBoxPx.y / heightPx) * heightMm,
+        sizeMm: (qrCodeBoxPx.size / widthPx) * widthMm,
+        url: effectiveQrUrl,
+      });
+    }
+  };
 
   for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
     const spec = pages[pageIdx];
@@ -1146,17 +1464,19 @@ export async function renderBrochurePages(
     ctx.fillRect(0, 0, widthPx, heightPx);
 
     if (spec.isFirst) {
-      drawMasthead(
+      const mastheadResult = drawMasthead(
         ctx,
         widthPx,
         marginX,
         options,
         palette,
         logoImage,
+        qrMatrix,
         dishes.length,
         photoCount,
         lang
       );
+      registerQrAnnotations(pageIdx, mastheadResult.qrRectPx, mastheadResult.qrCodeBoxPx);
     } else {
       drawRunningHeader(
         ctx,
@@ -1193,6 +1513,27 @@ export async function renderBrochurePages(
       }
     }
 
+    // Add a closing QR callout card on the final page of multi-page brochures when space permits
+    if (
+      qrMatrix &&
+      effectiveQrUrl &&
+      totalPages > 1 &&
+      pageIdx === totalPages - 1 &&
+      spec.endY + 10 + CLOSING_QR_BANNER_HEIGHT <= maxContentBottom
+    ) {
+      const bannerResult = drawClosingQrBanner(
+        ctx,
+        marginX,
+        spec.endY + 10,
+        contentWidth,
+        qrMatrix,
+        effectiveQrUrl,
+        palette,
+        lang
+      );
+      registerQrAnnotations(pageIdx, bannerResult.linkRectPx, bannerResult.qrCodeBoxPx);
+    }
+
     drawPageFooter(
       ctx,
       widthPx,
@@ -1216,6 +1557,10 @@ export async function renderBrochurePages(
     heightMm,
     widthPx,
     heightPx,
+    hasQrCode: Boolean(qrMatrix),
+    qrCodeUrl: qrMatrix ? effectiveQrUrl : '',
+    linkAreas,
+    qrPlacements,
   };
 }
 
@@ -1244,6 +1589,43 @@ export function downloadBrochurePdf(
       undefined,
       'FAST'
     );
+
+    // Overlay razor-sharp native vector QR codes on top of the page image so they scan cleanly at any print size
+    const pageQrs = (rendered.qrPlacements || []).filter(
+      (placement) => placement.pageIndex === idx
+    );
+    for (const placement of pageQrs) {
+      const matrix = createBrochureQrMatrix(placement.url);
+      if (!matrix) continue;
+      const quiet = 2;
+      const totalModules = matrix.size + quiet * 2;
+      const cellMm = placement.sizeMm / totalModules;
+
+      pdf.setFillColor(255, 255, 255);
+      pdf.rect(placement.xMm, placement.yMm, placement.sizeMm, placement.sizeMm, 'F');
+
+      pdf.setFillColor(17, 17, 17);
+      for (let row = 0; row < matrix.size; row++) {
+        for (let col = 0; col < matrix.size; col++) {
+          if (matrix.get(row, col)) {
+            pdf.rect(
+              placement.xMm + (col + quiet) * cellMm,
+              placement.yMm + (row + quiet) * cellMm,
+              cellMm + 0.02,
+              cellMm + 0.02,
+              'F'
+            );
+          }
+        }
+      }
+    }
+
+    const pageLinks = (rendered.linkAreas || []).filter(
+      (area) => area.pageIndex === idx
+    );
+    for (const area of pageLinks) {
+      pdf.link(area.xMm, area.yMm, area.wMm, area.hMm, { url: area.url });
+    }
   });
 
   const safeSlug =

@@ -50,6 +50,22 @@ export type DishCardView = 'minimalist' | 'grid' | 'compact';
 
 export const DISH_VIEW_STORAGE_KEY = 'vfp_dish_card_view_v1';
 
+const CARD_LAYOUT_TRANSITION = {
+  layout: {
+    type: 'spring' as const,
+    stiffness: 350,
+    damping: 30,
+    mass: 0.85,
+  },
+  opacity: { duration: 0.2, ease: 'easeOut' as const },
+  scale: { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const },
+  y: { duration: 0.24, ease: [0.22, 1, 0.36, 1] as const },
+};
+
+const CARD_MOTION_INITIAL = { opacity: 0, scale: 0.96, y: 12 };
+const CARD_MOTION_ANIMATE = { opacity: 1, scale: 1, y: 0 };
+const CARD_MOTION_EXIT = { opacity: 0, scale: 0.94, y: -6 };
+
 export function loadDishCardView(): DishCardView {
   if (typeof window === 'undefined') return 'grid';
   try {
@@ -203,44 +219,82 @@ interface DishCardItemProps {
   onSaveToDrive: (dishId: string) => void;
   onOpenCompare: (dish: DishCardData) => void;
   onOpenPreview: (dishId: string) => void;
+  isSelected?: boolean;
+  isSelectionMode?: boolean;
+  onToggleSelect?: (dishId: string) => void;
 }
 
-export const DishCardItem: React.FC<DishCardItemProps> = ({
-  dish,
-  viewMode,
-  lang = 'en' as Language,
-  watermarkSettings,
-  editingPriceId,
-  priceDraft,
-  editingIngredientsDishId,
-  editingTagsDishId,
-  editingAllergensDishId,
-  coreCategories,
-  coreDietaryTags,
-  coreAllergens,
-  onStartEditPrice,
-  onSavePrice,
-  onCancelEditPrice,
-  onPriceDraftChange,
-  onUpdateCategory,
-  onToggleEditIngredients,
-  onUpdateIngredients,
-  onToggleEditTags,
-  onToggleDietaryTag,
-  onToggleEditAllergens,
-  onToggleAllergen,
-  onUpdateSpiceLevel,
-  onSuggestPairing,
-  onEstimateNutrition,
-  onGenerateImage,
-  onDownloadImage,
-  onSaveToDrive,
-  onOpenCompare,
-  onOpenPreview,
-}) => {
+export const DishCardItem = React.forwardRef<HTMLDivElement, DishCardItemProps>(
+  (
+    {
+      dish,
+      viewMode,
+      lang = 'en' as Language,
+      watermarkSettings,
+      editingPriceId,
+      priceDraft,
+      editingIngredientsDishId,
+      editingTagsDishId,
+      editingAllergensDishId,
+      coreCategories,
+      coreDietaryTags,
+      coreAllergens,
+      onStartEditPrice,
+      onSavePrice,
+      onCancelEditPrice,
+      onPriceDraftChange,
+      onUpdateCategory,
+      onToggleEditIngredients,
+      onUpdateIngredients,
+      onToggleEditTags,
+      onToggleDietaryTag,
+      onToggleEditAllergens,
+      onToggleAllergen,
+      onUpdateSpiceLevel,
+      onSuggestPairing,
+      onEstimateNutrition,
+      onGenerateImage,
+      onDownloadImage,
+      onSaveToDrive,
+      onOpenCompare,
+      onOpenPreview,
+      isSelected = false,
+      isSelectionMode = false,
+      onToggleSelect,
+    },
+    ref
+  ) => {
   const t = TEXT[lang];
   const safeFileName = `${dish.name.replace(/[/\\?%*:|"<>]/g, '-')}.png`;
   const styleShotCount = Object.keys(dish.shotsByStyle || {}).length;
+
+  const renderSelectionCheckbox = (positionClass: string) => {
+    if (!onToggleSelect) return null;
+    const ariaLabel = isSelected
+      ? t.bulkTagging.deselectDishAria(dish.name)
+      : t.bulkTagging.selectDishAria(dish.name);
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleSelect(dish.id);
+        }}
+        aria-pressed={isSelected}
+        aria-label={ariaLabel}
+        title={ariaLabel}
+        className={`${positionClass} z-30 w-7 h-7 rounded-lg border-2 flex items-center justify-center transition-all shadow-sm ${
+          isSelected
+            ? 'bg-zinc-900 border-zinc-900 text-white opacity-100'
+            : isSelectionMode
+              ? 'bg-white/95 border-zinc-400 text-transparent hover:border-zinc-900 opacity-100'
+              : 'bg-white/90 border-zinc-300 text-transparent hover:border-zinc-900 opacity-0 group-hover:opacity-100 focus:opacity-100'
+        }`}
+      >
+        <Check size={14} strokeWidth={3} className={isSelected ? 'opacity-100' : 'opacity-0'} />
+      </button>
+    );
+  };
 
   const renderPriceControl = (minimal = false) => {
     if (editingPriceId === dish.id) {
@@ -513,14 +567,22 @@ export const DishCardItem: React.FC<DishCardItemProps> = ({
   if (viewMode === 'compact') {
     return (
       <motion.div
+        ref={ref}
         layout
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.98 }}
-        className="group bg-white rounded-xl border border-zinc-200 hover:border-zinc-300 shadow-2xs hover:shadow-md transition-all p-3.5 flex flex-col sm:flex-row gap-4 items-start"
+        layoutId={`dish-card-${dish.id}`}
+        initial={CARD_MOTION_INITIAL}
+        animate={CARD_MOTION_ANIMATE}
+        exit={CARD_MOTION_EXIT}
+        transition={CARD_LAYOUT_TRANSITION}
+        className={`group rounded-xl border shadow-2xs hover:shadow-md transition-[border-color,box-shadow,background-color] duration-200 p-3.5 flex flex-col sm:flex-row gap-4 items-start will-change-transform ${
+          isSelected
+            ? 'bg-zinc-50/60 border-zinc-900 ring-2 ring-zinc-900/90'
+            : 'bg-white border-zinc-200 hover:border-zinc-300'
+        }`}
       >
         {/* Compact Thumbnail */}
         <div className="w-full sm:w-28 h-44 sm:h-28 rounded-xl relative bg-zinc-100 overflow-hidden shrink-0">
+          {renderSelectionCheckbox('absolute top-2 left-2')}
           {dish.imageUrl ? (
             <>
               <img
@@ -684,13 +746,19 @@ export const DishCardItem: React.FC<DishCardItemProps> = ({
   if (viewMode === 'minimalist') {
     return (
       <motion.div
+        ref={ref}
         layout
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.96 }}
-        className="group bg-white rounded-3xl overflow-hidden border border-zinc-100 shadow-xs hover:shadow-xl hover:shadow-zinc-200/50 transition-all duration-500 flex flex-col"
+        layoutId={`dish-card-${dish.id}`}
+        initial={CARD_MOTION_INITIAL}
+        animate={CARD_MOTION_ANIMATE}
+        exit={CARD_MOTION_EXIT}
+        transition={CARD_LAYOUT_TRANSITION}
+        className={`group bg-white rounded-3xl overflow-hidden border shadow-xs hover:shadow-xl hover:shadow-zinc-200/50 transition-[border-color,box-shadow,background-color] duration-300 flex flex-col will-change-transform ${
+          isSelected ? 'border-zinc-900 ring-2 ring-zinc-900/90' : 'border-zinc-100'
+        }`}
       >
         <div className="aspect-4/3 relative bg-zinc-50 overflow-hidden">
+          {renderSelectionCheckbox('absolute top-3 left-3')}
           {dish.imageUrl ? (
             <>
               <img
@@ -876,13 +944,19 @@ export const DishCardItem: React.FC<DishCardItemProps> = ({
   // =========================================================================
   return (
     <motion.div
+      ref={ref}
       layout
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.95 }}
-      className="group bg-white rounded-2xl overflow-hidden border border-zinc-200 shadow-sm hover:shadow-xl hover:shadow-zinc-200/50 transition-all duration-500 flex flex-col"
+      layoutId={`dish-card-${dish.id}`}
+      initial={CARD_MOTION_INITIAL}
+      animate={CARD_MOTION_ANIMATE}
+      exit={CARD_MOTION_EXIT}
+      transition={CARD_LAYOUT_TRANSITION}
+      className={`group bg-white rounded-2xl overflow-hidden border shadow-sm hover:shadow-xl hover:shadow-zinc-200/50 transition-[border-color,box-shadow,background-color] duration-300 flex flex-col will-change-transform ${
+        isSelected ? 'border-zinc-900 ring-2 ring-zinc-900/90' : 'border-zinc-200'
+      }`}
     >
       <div className="aspect-square relative bg-zinc-100 overflow-hidden">
+        {renderSelectionCheckbox('absolute top-3 left-3')}
         {dish.imageUrl ? (
           <>
             <img
@@ -1063,4 +1137,6 @@ export const DishCardItem: React.FC<DishCardItemProps> = ({
       </div>
     </motion.div>
   );
-};
+});
+
+DishCardItem.displayName = 'DishCardItem';

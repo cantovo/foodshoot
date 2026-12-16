@@ -131,6 +131,7 @@ export const TEXT = {
     exportToSheetsBtn: 'Export to Sheets',
     saveAllToDriveBtn: 'Save All to Drive',
     suggestAllPairingsBtn: 'Pair Drinks',
+    bulkTagBtn: 'Bulk Tag',
     shootAllDishesBtn: 'Shoot All Dishes',
 
     sectionsFilterLabel: 'Sections:',
@@ -431,6 +432,19 @@ export const TEXT = {
       optNutrition: 'Calories & macro estimates',
       optPairings: 'Sommelier wine & beverage pairings',
       optWatermark: 'Apply photo watermark to dish images',
+      optQrCode: 'Scannable digital menu QR code',
+      qrPublishing: 'Generating live digital menu link...',
+      qrReadyBadge: 'Digital menu linked',
+      qrCustomBadge: 'Custom link active',
+      qrSyncBtn: 'Sync menu',
+      qrRetryBtn: 'Retry link',
+      qrCustomUrlPlaceholder: 'Optional: custom URL (leave blank for digital menu)',
+      qrPublishError: 'Could not publish digital menu link. You can retry or enter a custom URL.',
+      qrScanLabel: 'Scan Digital Menu',
+      qrScanHint: 'Point phone camera',
+      qrBannerKicker: 'INTERACTIVE DIGITAL MENU',
+      qrBannerTitle: 'Scan to View Photos, Dietary Filters & Updates',
+      qrBannerDesc: 'Scan this QR code with your smartphone camera to browse the live interactive menu anytime.',
       previewTitle: 'Live Print Preview',
       pageCounter: (current: number, total: number) => `Page ${current} of ${total}`,
       prevPageAria: 'Previous page',
@@ -449,6 +463,31 @@ export const TEXT = {
       exportError: 'Failed to generate printable PDF brochure.',
       printError: 'Could not open print preview for the brochure.',
       exportedNotice: (fileName: string) => `Downloaded printable menu brochure "${fileName}".`,
+    },
+
+    bulkTagging: {
+      title: 'Bulk Tagging',
+      selectedCount: (count: number) =>
+        `${count} ${count === 1 ? 'dish' : 'dishes'} selected`,
+      selectPrompt: 'Select dishes below to apply dietary tags or allergens',
+      selectAllVisible: (count: number) => `Select all (${count})`,
+      clearSelection: 'Clear',
+      closeAria: 'Close bulk tagging toolbar',
+      selectDishAria: (name: string) => `Select ${name} for bulk tagging`,
+      deselectDishAria: (name: string) => `Deselect ${name}`,
+      modeAdd: 'Add',
+      modeRemove: 'Remove',
+      dietaryGroupLabel: 'Dietary Tags',
+      allergensGroupLabel: 'Allergens',
+      applyAddBtn: (tagCount: number, dishCount: number) =>
+        `Apply ${tagCount} ${tagCount === 1 ? 'Tag' : 'Tags'} to ${dishCount} ${dishCount === 1 ? 'Dish' : 'Dishes'}`,
+      applyRemoveBtn: (tagCount: number, dishCount: number) =>
+        `Remove ${tagCount} ${tagCount === 1 ? 'Tag' : 'Tags'} from ${dishCount} ${dishCount === 1 ? 'Dish' : 'Dishes'}`,
+      pickTagsHint: 'Choose one or more dietary tags or allergens',
+      appliedAddNotice: (tagCount: number, dishCount: number) =>
+        `Applied ${tagCount} ${tagCount === 1 ? 'tag' : 'tags'} to ${dishCount} ${dishCount === 1 ? 'dish' : 'dishes'}.`,
+      appliedRemoveNotice: (tagCount: number, dishCount: number) =>
+        `Removed ${tagCount} ${tagCount === 1 ? 'tag' : 'tags'} from ${dishCount} ${dishCount === 1 ? 'dish' : 'dishes'}.`,
     },
   },
   zh: {
@@ -484,6 +523,7 @@ export const TEXT = {
     exportToSheetsBtn: '导出到表格',
     saveAllToDriveBtn: '全部存至云端硬盘',
     suggestAllPairingsBtn: 'AI 配酒饮',
+    bulkTagBtn: '批量打标',
     shootAllDishesBtn: '一键生成全部',
 
     sectionsFilterLabel: '菜品分类：',
@@ -786,6 +826,19 @@ export const TEXT = {
       optNutrition: '热量与宏量营养成分',
       optPairings: 'AI 侍酒师酒饮搭配推荐',
       optWatermark: '为画册中的菜品照片添加水印',
+      optQrCode: '包含可扫描电子菜单二维码',
+      qrPublishing: '正在生成电子菜单链接...',
+      qrReadyBadge: '已关联在线电子菜单',
+      qrCustomBadge: '已使用自定义链接',
+      qrSyncBtn: '同步最新菜单',
+      qrRetryBtn: '重试生成',
+      qrCustomUrlPlaceholder: '可选：自定义网址（留空则自动使用在线电子菜单）',
+      qrPublishError: '生成在线电子菜单链接失败，可重试或填写自定义网址。',
+      qrScanLabel: '扫码查看电子菜单',
+      qrScanHint: '手机相机扫一扫',
+      qrBannerKicker: '互动高清电子菜单',
+      qrBannerTitle: '扫码浏览菜品实拍图、筛选标签与最新价格',
+      qrBannerDesc: '使用手机相机扫描右侧二维码，随时查看可搜索、可筛选的在线高清互动菜单。',
       previewTitle: '打印排版实时预览',
       pageCounter: (current: number, total: number) => `第 ${current} 页 / 共 ${total} 页`,
       prevPageAria: '上一页',
@@ -804,6 +857,30 @@ export const TEXT = {
       exportError: '生成可打印 PDF 画册失败，请重试。',
       printError: '无法打开画册打印预览。',
       exportedNotice: (fileName: string) => `已导出可打印 PDF 菜单画册「${fileName}」。`,
+    },
+
+    bulkTagging: {
+      title: '批量标签与过敏原',
+      selectedCount: (count: number) => `已选 ${count} 道菜品`,
+      selectPrompt: '勾选下方菜品以批量添加或移除饮食标签和过敏原',
+      selectAllVisible: (count: number) => `全选当前 (${count})`,
+      clearSelection: '清空选择',
+      closeAria: '关闭批量打标工具栏',
+      selectDishAria: (name: string) => `选择「${name}」以批量打标`,
+      deselectDishAria: (name: string) => `取消选择「${name}」`,
+      modeAdd: '批量添加',
+      modeRemove: '批量移除',
+      dietaryGroupLabel: '饮食标签',
+      allergensGroupLabel: '常见过敏原',
+      applyAddBtn: (tagCount: number, dishCount: number) =>
+        `为 ${dishCount} 道菜品添加 ${tagCount} 项标签`,
+      applyRemoveBtn: (tagCount: number, dishCount: number) =>
+        `从 ${dishCount} 道菜品移除 ${tagCount} 项标签`,
+      pickTagsHint: '请选择要应用的饮食标签或过敏原',
+      appliedAddNotice: (tagCount: number, dishCount: number) =>
+        `已为 ${dishCount} 道菜品批量添加 ${tagCount} 项标签。`,
+      appliedRemoveNotice: (tagCount: number, dishCount: number) =>
+        `已从 ${dishCount} 道菜品批量移除 ${tagCount} 项标签。`,
     },
   },
 } as const;

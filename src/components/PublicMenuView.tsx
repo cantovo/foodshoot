@@ -13,7 +13,7 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, LayoutGroup, motion, MotionConfig } from 'motion/react';
 import {
   AllergenBadge,
   BeveragePairingCard,
@@ -391,110 +391,157 @@ export const PublicMenuView: React.FC<PublicMenuViewProps> = ({
 
       {/* Menu Body */}
       <main className="max-w-2xl mx-auto px-4 pt-6 space-y-8">
-        {groupedSections.length === 0 ? (
-          <div className="bg-white border border-zinc-200 rounded-2xl p-10 text-center">
-            <p className="text-sm text-zinc-500">{pm.noMatches}</p>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory('All');
-                setSelectedDietary('All');
-                setMinSpiceFilter(null);
-                setSearchQuery('');
-              }}
-              className="mt-3 text-xs font-semibold text-zinc-900 underline underline-offset-2"
-            >
-              {pm.resetFilters}
-            </button>
-          </div>
-        ) : (
-          groupedSections.map((section) => (
-            <section key={section.category} className="space-y-4">
-              <div className="flex items-center justify-between border-b border-zinc-200 pb-2">
-                <h2 className="text-xs font-bold uppercase tracking-widest text-zinc-900">
-                  {getCategoryLabel(section.category, lang)}
-                </h2>
-                <span className="text-[11px] font-bold text-zinc-500 bg-zinc-200/70 px-2 py-0.5 rounded-full">
-                  {section.items.length}
-                </span>
-              </div>
-
-              <div className="space-y-4">
-                {section.items.map((dish) => (
-                  <button
-                    key={dish.id}
-                    type="button"
-                    onClick={() => setSelectedDish(dish)}
-                    className="w-full text-left bg-white rounded-2xl border border-zinc-200 shadow-xs hover:shadow-md transition-all overflow-hidden flex flex-col sm:flex-row"
+        <MotionConfig reducedMotion="user">
+          <LayoutGroup id="public-menu-gallery">
+            {groupedSections.length === 0 ? (
+              <motion.div
+                key="public-empty-state"
+                layout
+                initial={{ opacity: 0, scale: 0.97, y: 8 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.97, y: -6 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                className="bg-white border border-zinc-200 rounded-2xl p-10 text-center"
+              >
+                <p className="text-sm text-zinc-500">{pm.noMatches}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory('All');
+                    setSelectedDietary('All');
+                    setMinSpiceFilter(null);
+                    setSearchQuery('');
+                  }}
+                  className="mt-3 text-xs font-semibold text-zinc-900 underline underline-offset-2"
+                >
+                  {pm.resetFilters}
+                </button>
+              </motion.div>
+            ) : (
+              <AnimatePresence mode="popLayout" initial={false}>
+                {groupedSections.map((section) => (
+                  <motion.section
+                    key={section.category}
+                    layout
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{
+                      layout: { type: 'spring', stiffness: 350, damping: 30, mass: 0.85 },
+                      opacity: { duration: 0.2 },
+                      y: { duration: 0.22 },
+                    }}
+                    className="space-y-4"
                   >
-                    {dish.imageUrl && (
-                      <div className="w-full sm:w-40 aspect-4/3 sm:aspect-square bg-zinc-100 shrink-0 overflow-hidden">
-                        <img
-                          src={dish.imageUrl}
-                          alt={dish.name}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                    )}
-                    <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-                      <div>
-                        <div className="flex items-start justify-between gap-3">
-                          <h3 className="font-bold text-base text-zinc-900 leading-snug">
-                            {dish.name}
-                          </h3>
-                          {dish.price && (
-                            <span className="bg-zinc-900 text-white text-xs font-bold px-2.5 py-1 rounded-full shrink-0">
-                              {dish.price}
-                            </span>
-                          )}
-                        </div>
-                        {dish.description && (
-                          <p className="text-xs text-zinc-600 mt-1.5 leading-relaxed">
-                            {dish.description}
-                          </p>
-                        )}
-                      </div>
+                    <motion.div
+                      layout="position"
+                      className="flex items-center justify-between border-b border-zinc-200 pb-2"
+                    >
+                      <h2 className="text-xs font-bold uppercase tracking-widest text-zinc-900">
+                        {getCategoryLabel(section.category, lang)}
+                      </h2>
+                      <span className="text-[11px] font-bold text-zinc-500 bg-zinc-200/70 px-2 py-0.5 rounded-full">
+                        {section.items.length}
+                      </span>
+                    </motion.div>
 
-                      <div className="space-y-2">
-                        {dish.ingredients && dish.ingredients.length > 0 && (
-                          <IngredientList ingredients={dish.ingredients} lang={lang} compact />
-                        )}
-                        {dish.dietaryTags && dish.dietaryTags.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {dish.dietaryTags.map((tag) => (
-                              <DietaryBadge key={tag} tag={tag} lang={lang} />
-                            ))}
-                          </div>
-                        )}
-                        {dish.allergens && dish.allergens.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 mr-0.5">
-                              {pm.allergensHeader}:
-                            </span>
-                            {dish.allergens.map((allergen) => (
-                              <AllergenBadge key={allergen} allergen={allergen} lang={lang} />
-                            ))}
-                          </div>
-                        )}
-                        {dish.spiceLevel && dish.spiceLevel >= 1 && (
-                          <div>
-                            <SpiceLevelIndicator spiceLevel={dish.spiceLevel} lang={lang} compact />
-                          </div>
-                        )}
-                        {dish.pairing && (
-                          <BeveragePairingCard pairing={dish.pairing} lang={lang} compact />
-                        )}
-                        {dish.nutrition && (
-                          <NutritionBadges nutrition={dish.nutrition} lang={lang} />
-                        )}
-                      </div>
-                    </div>
-                  </button>
+                    <motion.div
+                      layout
+                      transition={{
+                        layout: { type: 'spring', stiffness: 350, damping: 30, mass: 0.85 },
+                      }}
+                      className="space-y-4"
+                    >
+                      <AnimatePresence mode="popLayout" initial={false}>
+                        {section.items.map((dish) => (
+                          <motion.button
+                            key={dish.id}
+                            layout
+                            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.94, y: -6 }}
+                            transition={{
+                              layout: { type: 'spring', stiffness: 350, damping: 30, mass: 0.85 },
+                              opacity: { duration: 0.2 },
+                              scale: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
+                              y: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
+                            }}
+                            type="button"
+                            onClick={() => setSelectedDish(dish)}
+                            className="w-full text-left bg-white rounded-2xl border border-zinc-200 shadow-xs hover:shadow-md transition-[border-color,box-shadow,background-color] duration-200 overflow-hidden flex flex-col sm:flex-row will-change-transform"
+                          >
+                            {dish.imageUrl && (
+                              <div className="w-full sm:w-40 aspect-4/3 sm:aspect-square bg-zinc-100 shrink-0 overflow-hidden">
+                                <img
+                                  src={dish.imageUrl}
+                                  alt={dish.name}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                            )}
+                            <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                              <div>
+                                <div className="flex items-start justify-between gap-3">
+                                  <h3 className="font-bold text-base text-zinc-900 leading-snug">
+                                    {dish.name}
+                                  </h3>
+                                  {dish.price && (
+                                    <span className="bg-zinc-900 text-white text-xs font-bold px-2.5 py-1 rounded-full shrink-0">
+                                      {dish.price}
+                                    </span>
+                                  )}
+                                </div>
+                                {dish.description && (
+                                  <p className="text-xs text-zinc-600 mt-1.5 leading-relaxed">
+                                    {dish.description}
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="space-y-2">
+                                {dish.ingredients && dish.ingredients.length > 0 && (
+                                  <IngredientList ingredients={dish.ingredients} lang={lang} compact />
+                                )}
+                                {dish.dietaryTags && dish.dietaryTags.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {dish.dietaryTags.map((tag) => (
+                                      <DietaryBadge key={tag} tag={tag} lang={lang} />
+                                    ))}
+                                  </div>
+                                )}
+                                {dish.allergens && dish.allergens.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 mr-0.5">
+                                      {pm.allergensHeader}:
+                                    </span>
+                                    {dish.allergens.map((allergen) => (
+                                      <AllergenBadge key={allergen} allergen={allergen} lang={lang} />
+                                    ))}
+                                  </div>
+                                )}
+                                {dish.spiceLevel && dish.spiceLevel >= 1 && (
+                                  <div>
+                                    <SpiceLevelIndicator spiceLevel={dish.spiceLevel} lang={lang} compact />
+                                  </div>
+                                )}
+                                {dish.pairing && (
+                                  <BeveragePairingCard pairing={dish.pairing} lang={lang} compact />
+                                )}
+                                {dish.nutrition && (
+                                  <NutritionBadges nutrition={dish.nutrition} lang={lang} />
+                                )}
+                              </div>
+                            </div>
+                          </motion.button>
+                        ))}
+                      </AnimatePresence>
+                    </motion.div>
+                  </motion.section>
                 ))}
-              </div>
-            </section>
-          ))
-        )}
+              </AnimatePresence>
+            )}
+          </LayoutGroup>
+        </MotionConfig>
 
         <footer className="pt-8 pb-4 text-center border-t border-zinc-200">
           <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-400">

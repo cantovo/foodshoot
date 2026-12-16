@@ -3,15 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   FileDown,
   Loader2,
   Printer,
+  QrCode,
+  RefreshCw,
   X,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -32,6 +36,9 @@ interface PdfBrochureModalProps {
   onClose: () => void;
   dishes: BrochureDish[];
   lang: Language;
+  selectedStyle: string;
+  publishedMenuId: string | null;
+  onPublishedMenuId: (id: string) => void;
   defaultRestaurantName: string;
   defaultSubtitle: string;
   watermarkSettings: WatermarkSettings;
@@ -43,6 +50,9 @@ export const PdfBrochureModal: React.FC<PdfBrochureModalProps> = ({
   onClose,
   dishes,
   lang,
+  selectedStyle,
+  publishedMenuId,
+  onPublishedMenuId,
   defaultRestaurantName,
   defaultSubtitle,
   watermarkSettings,
@@ -62,7 +72,14 @@ export const PdfBrochureModal: React.FC<PdfBrochureModalProps> = ({
   const [applyWatermark, setApplyWatermark] = useState(() =>
     isWatermarkActive(watermarkSettings)
   );
+  const [includeQrCode, setIncludeQrCode] = useState(true);
+  const [customQrUrl, setCustomQrUrl] = useState('');
+  const [isPublishingQr, setIsPublishingQr] = useState(false);
+  const [qrPublishError, setQrPublishError] = useState<string | null>(null);
 
+  const [localPublishedMenuId, setLocalPublishedMenuId] = useState<string | null>(
+    publishedMenuId
+  );
   const [rendered, setRendered] = useState<RenderedBrochure | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [isRendering, setIsRendering] = useState(false);
@@ -71,18 +88,166 @@ export const PdfBrochureModal: React.FC<PdfBrochureModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const renderSeqRef = useRef(0);
+  const autoPublishAttemptedRef = useRef(false);
+  const publishPromiseRef = useRef<Promise<string | null> | null>(null);
   const watermarkAvailable = isWatermarkActive(watermarkSettings);
 
   useEffect(() => {
-    if (!isOpen) return;
-    setRestaurantName((prev) => prev.trim() ? prev : defaultRestaurantName);
-    setSubtitle((prev) => prev.trim() ? prev : defaultSubtitle);
+    setLocalPublishedMenuId(publishedMenuId);
+  }, [publishedMenuId]);
+
+  const activeMenuId = publishedMenuId || localPublishedMenuId;
+  const activeMenuIdRef = useRef<string | null>(activeMenuId);
+  activeMenuIdRef.current = activeMenuId;
+
+  const buildDigitalMenuUrl = useCallback(
+    (menuId: string) =>
+      `${window.location.origin}${window.location.pathname}?menu=${encodeURIComponent(menuId)}&lang=${lang}`,
+    [lang]
+  );
+
+  const trimmedCustomQrUrl = customQrUrl.trim();
+  const effectiveQrUrl = includeQrCode
+    ? trimmedCustomQrUrl || (activeMenuId ? buildDigitalMenuUrl(activeMenuId) : '')
+    : '';
+
+  const publishDigitalMenuForQr = useCallback(
+    async (options?: { forceSync?: boolean }): Promise<string | null> => {
+      if (dishes.length === 0) return null;
+
+      if (publishPromiseRef.current) {
+        if (!options?.forceSync) {
+          return publishPromiseRef.current;
+        }
+        await publishPromiseRef.current.catch(() => null);
+      }
+
+      const run = (async (): Promise<string | null> => {
+        setIsPublishingQr(true);
+        setQrPublishError(null);
+        try {
+          const payload = {
+            restaurantName: restaurantName.trim() || t.qrModal.defaultRestaurantName,
+            subtitle: subtitle.trim(),
+            style: selectedStyle,
+            dishes: dishes.map((d) => ({
+              id: d.id,
+              name: d.name,
+              description: d.description,
+              price: d.price,
+              category: d.category || 'Entrees',
+              dietaryTags: d.dietaryTags || [],
+              allergens: d.allergens || [],
+              spiceLevel: d.spiceLevel,
+              pairing: d.pairing,
+              ingredients: d.ingredients || [],
+              nutrition: d.nutrition,
+              imageUrl: d.imageUrl,
+            })),
+          };
+
+          const currentId = activeMenuIdRef.current;
+          const endpoint = currentId
+            ? `/api/menus/${encodeURIComponent(currentId)}`
+            : '/api/menus';
+          const method = currentId ? 'PUT' : 'POST';
+
+          let res = await fetch(endpoint, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          let data = await res.json().catch(() => ({}));
+
+          if ((!res.ok || !data.id) && currentId && res.status === 404) {
+            res = await fetch('/api/menus', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            data = await res.json().catch(() => ({}));
+          }
+
+          if (!res.ok || !data.id) {
+            throw new Error(data.error || pb.qrPublishError);
+          }
+
+          activeMenuIdRef.current = data.id;
+          setLocalPublishedMenuId(data.id);
+          onPublishedMenuId(data.id);
+          return buildDigitalMenuUrl(data.id);
+        } catch (err: any) {
+          setQrPublishError(err?.message || pb.qrPublishError);
+          return null;
+        } finally {
+          setIsPublishingQr(false);
+        }
+      })();
+
+      publishPromiseRef.current = run;
+      try {
+        return await run;
+      } finally {
+        if (publishPromiseRef.current === run) {
+          publishPromiseRef.current = null;
+        }
+      }
+    },
+    [
+      buildDigitalMenuUrl,
+      dishes,
+      onPublishedMenuId,
+      pb.qrPublishError,
+      restaurantName,
+      selectedStyle,
+      subtitle,
+      t.qrModal.defaultRestaurantName,
+    ]
+  );
+
+  useEffect(() => {
+    if (!isOpen) {
+      autoPublishAttemptedRef.current = false;
+      return;
+    }
+    setRestaurantName((prev) => (prev.trim() ? prev : defaultRestaurantName));
+    setSubtitle((prev) => (prev.trim() ? prev : defaultSubtitle));
     setApplyWatermark(isWatermarkActive(watermarkSettings));
     setError(null);
+    setQrPublishError(null);
   }, [isOpen, defaultRestaurantName, defaultSubtitle, watermarkSettings]);
 
   useEffect(() => {
+    if (
+      isOpen &&
+      includeQrCode &&
+      dishes.length > 0 &&
+      !activeMenuId &&
+      !trimmedCustomQrUrl &&
+      !isPublishingQr &&
+      !autoPublishAttemptedRef.current
+    ) {
+      autoPublishAttemptedRef.current = true;
+      void publishDigitalMenuForQr();
+    }
+  }, [
+    activeMenuId,
+    dishes.length,
+    includeQrCode,
+    isOpen,
+    isPublishingQr,
+    publishDigitalMenuForQr,
+    trimmedCustomQrUrl,
+  ]);
+
+  useEffect(() => {
     if (!isOpen || dishes.length === 0) return;
+
+    // Wait for initial auto-publish to finish before rendering preview so we don't flash a QR-less preview
+    if (includeQrCode && !effectiveQrUrl && isPublishingQr) {
+      setIsRendering(true);
+      return;
+    }
 
     const seq = ++renderSeqRef.current;
     setIsRendering(true);
@@ -103,6 +268,8 @@ export const PdfBrochureModal: React.FC<PdfBrochureModalProps> = ({
             includePairings,
             applyWatermark: applyWatermark && watermarkAvailable,
             watermarkSettings,
+            includeQrCode,
+            qrCodeUrl: effectiveQrUrl,
           },
           lang
         );
@@ -135,34 +302,71 @@ export const PdfBrochureModal: React.FC<PdfBrochureModalProps> = ({
     applyWatermark,
     watermarkAvailable,
     watermarkSettings,
+    includeQrCode,
+    effectiveQrUrl,
+    isPublishingQr,
     lang,
     pb.exportError,
   ]);
+
+  const ensureLatestRendered = async (): Promise<RenderedBrochure> => {
+    let resolvedQrUrl = '';
+    if (includeQrCode) {
+      if (trimmedCustomQrUrl) {
+        resolvedQrUrl = trimmedCustomQrUrl;
+      } else {
+        const syncedUrl = await publishDigitalMenuForQr({ forceSync: true });
+        resolvedQrUrl =
+          syncedUrl ||
+          (activeMenuIdRef.current ? buildDigitalMenuUrl(activeMenuIdRef.current) : '');
+        if (!resolvedQrUrl) {
+          throw new Error(pb.qrPublishError);
+        }
+      }
+    }
+
+    const expectedHasQr = includeQrCode && Boolean(resolvedQrUrl);
+    if (
+      rendered &&
+      !isRendering &&
+      rendered.hasQrCode === expectedHasQr &&
+      (!expectedHasQr || rendered.qrCodeUrl === resolvedQrUrl)
+    ) {
+      return rendered;
+    }
+
+    const fresh = await renderBrochurePages(
+      dishes,
+      {
+        restaurantName,
+        subtitle,
+        paperSize,
+        theme,
+        includeIngredients,
+        includeBadges,
+        includeNutrition,
+        includePairings,
+        applyWatermark: applyWatermark && watermarkAvailable,
+        watermarkSettings,
+        includeQrCode,
+        qrCodeUrl: resolvedQrUrl,
+      },
+      lang
+    );
+    if (expectedHasQr && !fresh.hasQrCode) {
+      throw new Error(pb.qrPublishError);
+    }
+    setRendered(fresh);
+    setCurrentPage((prev) => Math.min(Math.max(1, prev), fresh.pageCount));
+    return fresh;
+  };
 
   const handleDownloadPdf = async () => {
     if (dishes.length === 0) return;
     setIsDownloading(true);
     setError(null);
     try {
-      const latest =
-        rendered && !isRendering
-          ? rendered
-          : await renderBrochurePages(
-              dishes,
-              {
-                restaurantName,
-                subtitle,
-                paperSize,
-                theme,
-                includeIngredients,
-                includeBadges,
-                includeNutrition,
-                includePairings,
-                applyWatermark: applyWatermark && watermarkAvailable,
-                watermarkSettings,
-              },
-              lang
-            );
+      const latest = await ensureLatestRendered();
       const fileName = downloadBrochurePdf(
         latest,
         restaurantName.trim() || t.qrModal.defaultRestaurantName
@@ -180,25 +384,7 @@ export const PdfBrochureModal: React.FC<PdfBrochureModalProps> = ({
     setIsPrinting(true);
     setError(null);
     try {
-      const latest =
-        rendered && !isRendering
-          ? rendered
-          : await renderBrochurePages(
-              dishes,
-              {
-                restaurantName,
-                subtitle,
-                paperSize,
-                theme,
-                includeIngredients,
-                includeBadges,
-                includeNutrition,
-                includePairings,
-                applyWatermark: applyWatermark && watermarkAvailable,
-                watermarkSettings,
-              },
-              lang
-            );
+      const latest = await ensureLatestRendered();
       await printBrochurePages(
         latest,
         restaurantName.trim() || t.qrModal.defaultRestaurantName
@@ -410,6 +596,12 @@ export const PdfBrochureModal: React.FC<PdfBrochureModalProps> = ({
                         label: pb.optWatermark,
                         disabled: !watermarkAvailable,
                       },
+                      {
+                        checked: includeQrCode,
+                        onChange: setIncludeQrCode,
+                        label: pb.optQrCode,
+                        disabled: false,
+                      },
                     ].map((opt, idx) => (
                       <label
                         key={idx}
@@ -428,6 +620,75 @@ export const PdfBrochureModal: React.FC<PdfBrochureModalProps> = ({
                       </label>
                     ))}
                   </div>
+
+                  {includeQrCode && (
+                    <div className="mt-2.5 p-3 rounded-xl border border-zinc-200 bg-zinc-50/80 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold min-w-0">
+                          {isPublishingQr ? (
+                            <>
+                              <Loader2 size={13} className="animate-spin text-zinc-700 shrink-0" />
+                              <span className="text-zinc-600 truncate">{pb.qrPublishing}</span>
+                            </>
+                          ) : trimmedCustomQrUrl ? (
+                            <>
+                              <QrCode size={13} className="text-zinc-900 shrink-0" />
+                              <span className="text-zinc-800 truncate">{pb.qrCustomBadge}</span>
+                            </>
+                          ) : activeMenuId ? (
+                            <>
+                              <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
+                              <span className="text-emerald-800 truncate">{pb.qrReadyBadge}</span>
+                            </>
+                          ) : (
+                            <>
+                              <QrCode size={13} className="text-zinc-500 shrink-0" />
+                              <span className="text-zinc-500 truncate">{pb.optQrCode}</span>
+                            </>
+                          )}
+                        </div>
+
+                        {!trimmedCustomQrUrl && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {effectiveQrUrl && (
+                              <a
+                                href={effectiveQrUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={t.qrModal.previewTitle}
+                                className="p-1 text-zinc-500 hover:text-zinc-900 rounded-md hover:bg-zinc-200/70 transition-colors"
+                              >
+                                <ExternalLink size={12} />
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void publishDigitalMenuForQr({ forceSync: true })}
+                              disabled={isPublishingQr}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-zinc-200 hover:border-zinc-400 text-[10px] font-semibold text-zinc-700 transition-colors disabled:opacity-50"
+                            >
+                              <RefreshCw size={10} className={isPublishingQr ? 'animate-spin' : ''} />
+                              <span>{activeMenuId ? pb.qrSyncBtn : pb.qrRetryBtn}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {qrPublishError && !trimmedCustomQrUrl && (
+                        <p className="text-[11px] text-amber-800 leading-snug">
+                          {qrPublishError}
+                        </p>
+                      )}
+
+                      <input
+                        type="url"
+                        value={customQrUrl}
+                        onChange={(e) => setCustomQrUrl(e.target.value)}
+                        placeholder={pb.qrCustomUrlPlaceholder}
+                        className="w-full px-2.5 py-1.5 text-[11px] bg-white border border-zinc-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* Primary Actions */}
@@ -476,9 +737,17 @@ export const PdfBrochureModal: React.FC<PdfBrochureModalProps> = ({
               <div className="lg:col-span-8 bg-zinc-100/85 p-5 sm:p-6 flex flex-col items-center justify-between gap-4 min-h-[460px]">
                 <div className="w-full flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-zinc-500">
-                      {pb.previewTitle}
-                    </p>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="text-xs font-bold uppercase tracking-wider text-zinc-500">
+                        {pb.previewTitle}
+                      </p>
+                      {rendered?.hasQrCode && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700">
+                          <QrCode size={11} />
+                          <span>{trimmedCustomQrUrl ? pb.qrCustomBadge : pb.qrReadyBadge}</span>
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-zinc-600 mt-0.5">
                       {pb.statsSummary(dishes.length, photoCount, rendered?.pageCount || 1)}
                     </p>

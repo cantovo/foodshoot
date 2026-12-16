@@ -34,9 +34,10 @@ import {
   QrCode,
   ArrowUpDown,
   Wine,
-  BookOpen
+  BookOpen,
+  CheckSquare
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, LayoutGroup, MotionConfig } from 'motion/react';
 import {
   DriveFileItem,
   DriveUser,
@@ -111,6 +112,10 @@ import {
   loadDishCardView,
   persistDishCardView,
 } from './components/DishCardItem';
+import {
+  BulkTagActionMode,
+  BulkTaggingToolbar,
+} from './components/BulkTaggingToolbar';
 
 // --- Types ---
 
@@ -163,6 +168,7 @@ interface Dish {
 const ALL_PHOTO_STYLES: PhotoStyle[] = ['Rustic/Dark', 'Bright/Modern', 'Social Media'];
 
 const CORE_DIETARY_TAGS = ['Vegetarian', 'Vegan', 'Gluten-Free', 'Spicy'] as const;
+const BULK_DIETARY_OPTIONS = ['Vegetarian', 'Vegan', 'Gluten-Free', 'Spicy', 'Dairy-Free'] as const;
 const CORE_CATEGORIES = ['Appetizers', 'Entrees', 'Sides', 'Desserts', 'Beverages'] as const;
 
 const DRIVE_TOKEN_STORAGE_KEY = 'vfp_google_token_v2';
@@ -331,6 +337,8 @@ export default function App() {
   const [minSpiceFilter, setMinSpiceFilter] = useState<number | null>(null);
   const [dishSearchQuery, setDishSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<DishSortOption>('default');
+  const [isBulkTagMode, setIsBulkTagMode] = useState(false);
+  const [selectedDishIds, setSelectedDishIds] = useState<string[]>([]);
 
   // Lightbox & Comparison modal state
   const [previewDishId, setPreviewDishId] = useState<string | null>(null);
@@ -506,6 +514,9 @@ export default function App() {
           setSelectedDietaryFilter('All');
           setMinSpiceFilter(null);
           setDishSearchQuery('');
+          setSelectedDishIds([]);
+          setIsBulkTagMode(false);
+          setPublishedMenuId(null);
           const importedDishes: Dish[] = result.dishes.map((d, i) => ({
             id: `dish-${Date.now()}-${i}`,
             name: d.name,
@@ -551,6 +562,9 @@ export default function App() {
             setSelectedDietaryFilter('All');
             setMinSpiceFilter(null);
             setDishSearchQuery('');
+            setSelectedDishIds([]);
+            setIsBulkTagMode(false);
+            setPublishedMenuId(null);
             const importedDishes: Dish[] = result.dishes.map((d, i) => ({
               id: `dish-${Date.now()}-${i}`,
               name: d.name,
@@ -739,6 +753,9 @@ export default function App() {
     setSelectedDietaryFilter('All');
     setMinSpiceFilter(null);
     setDishSearchQuery('');
+    setSelectedDishIds([]);
+    setIsBulkTagMode(false);
+    setPublishedMenuId(null);
 
     try {
       const res = await fetch('/api/ai/parse-menu', {
@@ -868,6 +885,90 @@ export default function App() {
           allergens: exists ? current.filter(a => a !== allergen) : [...current, allergen],
         };
       })
+    );
+  };
+
+  const toggleSelectDish = (dishId: string) => {
+    if (!selectedDishIds.includes(dishId)) {
+      setIsBulkTagMode(true);
+    }
+    setSelectedDishIds((prev) =>
+      prev.includes(dishId)
+        ? prev.filter((id) => id !== dishId)
+        : [...prev, dishId]
+    );
+  };
+
+  const selectAllVisibleDishes = (visibleIds: string[]) => {
+    if (visibleIds.length === 0) return;
+    setIsBulkTagMode(true);
+    setSelectedDishIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+  };
+
+  const clearDishSelection = () => {
+    setSelectedDishIds([]);
+  };
+
+  const closeBulkTagging = () => {
+    setIsBulkTagMode(false);
+    setSelectedDishIds([]);
+  };
+
+  const applyBulkTags = ({
+    mode,
+    dietaryTags,
+    allergens,
+  }: {
+    mode: BulkTagActionMode;
+    dietaryTags: string[];
+    allergens: string[];
+  }) => {
+    const totalTags = dietaryTags.length + allergens.length;
+    if (totalTags === 0) return;
+
+    const targetIds = new Set(selectedDishIds);
+    const affectedCount = dishes.filter((d) => targetIds.has(d.id)).length;
+    if (affectedCount === 0) return;
+
+    const dietarySet = new Set(dietaryTags);
+    const allergenSet = new Set(allergens);
+
+    setDishes((prev) =>
+      prev.map((d) => {
+        if (!targetIds.has(d.id)) return d;
+        const currentDietary = d.dietaryTags || [];
+        const currentAllergens = d.allergens || [];
+
+        if (mode === 'add') {
+          const nextDietary = Array.from(new Set([...currentDietary, ...dietaryTags]));
+          const nextAllergens = Array.from(new Set([...currentAllergens, ...allergens]));
+          const nextSpiceLevel = dietarySet.has('Spicy')
+            ? d.spiceLevel || 2
+            : d.spiceLevel;
+          return {
+            ...d,
+            dietaryTags: nextDietary,
+            allergens: nextAllergens,
+            spiceLevel: nextSpiceLevel,
+          };
+        }
+
+        const nextDietary = currentDietary.filter((tag) => !dietarySet.has(tag));
+        const nextAllergens = currentAllergens.filter((a) => !allergenSet.has(a));
+        const nextSpiceLevel = dietarySet.has('Spicy') ? undefined : d.spiceLevel;
+        return {
+          ...d,
+          dietaryTags: nextDietary,
+          allergens: nextAllergens,
+          spiceLevel: nextSpiceLevel,
+        };
+      })
+    );
+
+    setStatusNotice(
+      mode === 'add'
+        ? t.bulkTagging.appliedAddNotice(totalTags, affectedCount)
+        : t.bulkTagging.appliedRemoveNotice(totalTags, affectedCount)
     );
   };
 
@@ -1439,6 +1540,13 @@ export default function App() {
     return matchesCategory && matchesDietary && matchesSpice && matchesSearch;
   });
 
+  const existingDishIdSet = new Set(dishes.map((d) => d.id));
+  const validSelectedDishIds = selectedDishIds.filter((id) => existingDishIdSet.has(id));
+  const selectedDishIdSet = new Set(validSelectedDishIds);
+  const isSelectionMode = isBulkTagMode || validSelectedDishIds.length > 0;
+  const allVisibleSelected =
+    visibleDishes.length > 0 && visibleDishes.every((d) => selectedDishIdSet.has(d.id));
+
   const sortedVisibleDishes = [...visibleDishes].sort((a, b) => {
     if (sortBy === 'price-asc' || sortBy === 'price-desc') {
       const priceA = parsePriceValue(a.price);
@@ -1743,6 +1851,31 @@ export default function App() {
                   </button>
 
                   <button
+                    type="button"
+                    onClick={() => {
+                      if (isSelectionMode) {
+                        closeBulkTagging();
+                      } else {
+                        setIsBulkTagMode(true);
+                      }
+                    }}
+                    aria-pressed={isSelectionMode}
+                    className={`text-xs font-bold px-3.5 py-2 rounded-full flex items-center gap-2 border transition-all ${
+                      isSelectionMode
+                        ? 'bg-zinc-900 text-white border-zinc-900 shadow-xs'
+                        : 'text-zinc-700 bg-white border-zinc-200 hover:border-zinc-400'
+                    }`}
+                  >
+                    <CheckSquare size={14} />
+                    <span>{t.bulkTagBtn}</span>
+                    {validSelectedDishIds.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-bold leading-none">
+                        {validSelectedDishIds.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
                     onClick={generateAll}
                     className="text-sm font-bold text-zinc-900 hover:text-zinc-600 flex items-center gap-2 transition-colors"
                   >
@@ -1949,58 +2082,106 @@ export default function App() {
               />
             )}
 
-            {dishes.length === 0 ? (
-              <div className="h-[600px] border-2 border-dashed border-zinc-200 rounded-3xl flex flex-col items-center justify-center text-center p-12 bg-white/50">
-                <div className="w-20 h-20 bg-zinc-100 rounded-full flex items-center justify-center text-zinc-300 mb-6">
-                  <ImageIcon size={40} />
-                </div>
-                <h3 className="text-lg font-medium text-zinc-900 mb-2">{t.noDishesTitle}</h3>
-                <p className="text-zinc-500 text-sm max-w-xs leading-relaxed">
-                  {t.noDishesBody}
-                </p>
-              </div>
-            ) : sortedVisibleDishes.length === 0 ? (
-              <div className="py-16 border border-dashed border-zinc-200 rounded-2xl text-center bg-white/60">
-                <p className="text-sm text-zinc-500">{t.noFilteredMatches}</p>
-                <button
-                  onClick={() => {
-                    setSelectedCategoryFilter('All');
-                    setSelectedDietaryFilter('All');
-                    setMinSpiceFilter(null);
-                    setDishSearchQuery('');
-                    setSortBy('default');
-                  }}
-                  className="mt-3 text-xs font-semibold text-zinc-900 underline underline-offset-2"
-                >
-                  {t.clearFilters}
-                </button>
-              </div>
-            ) : sortBy === 'default' ? (
-              <div className="space-y-10">
-                {groupedSections.map((section) => (
-                  <section key={section.category}>
-                    <div className="flex items-center justify-between border-b border-zinc-200 pb-2.5 mb-5">
-                      <div className="flex items-center gap-2.5">
-                        <h3 className="text-sm font-bold uppercase tracking-widest text-zinc-900">
-                          {getCategoryLabel(section.category, lang)}
-                        </h3>
-                        <span className="bg-zinc-200/70 text-zinc-600 text-[11px] font-bold px-2 py-0.5 rounded-full">
-                          {section.items.length}
-                        </span>
-                      </div>
-                    </div>
+            <AnimatePresence>
+              {dishes.length > 0 && isSelectionMode && (
+                <BulkTaggingToolbar
+                  lang={lang}
+                  selectedCount={validSelectedDishIds.length}
+                  visibleCount={visibleDishes.length}
+                  allVisibleSelected={allVisibleSelected}
+                  dietaryOptions={BULK_DIETARY_OPTIONS}
+                  allergenOptions={CORE_ALLERGENS}
+                  onSelectAllVisible={() =>
+                    selectAllVisibleDishes(visibleDishes.map((d) => d.id))
+                  }
+                  onClearSelection={clearDishSelection}
+                  onClose={closeBulkTagging}
+                  onApply={applyBulkTags}
+                />
+              )}
+            </AnimatePresence>
 
-                    <div
-                      className={
-                        dishCardView === 'compact'
-                          ? 'space-y-3'
-                          : dishCardView === 'minimalist'
-                            ? 'grid grid-cols-1 md:grid-cols-2 gap-8'
-                            : 'grid grid-cols-1 md:grid-cols-2 gap-6'
-                      }
+            <MotionConfig reducedMotion="user">
+              <LayoutGroup id="studio-dish-gallery">
+                {dishes.length === 0 ? (
+                  <div className="h-[600px] border-2 border-dashed border-zinc-200 rounded-3xl flex flex-col items-center justify-center text-center p-12 bg-white/50">
+                    <div className="w-20 h-20 bg-zinc-100 rounded-full flex items-center justify-center text-zinc-300 mb-6">
+                      <ImageIcon size={40} />
+                    </div>
+                    <h3 className="text-lg font-medium text-zinc-900 mb-2">{t.noDishesTitle}</h3>
+                    <p className="text-zinc-500 text-sm max-w-xs leading-relaxed">
+                      {t.noDishesBody}
+                    </p>
+                  </div>
+                ) : sortedVisibleDishes.length === 0 ? (
+                  <motion.div
+                    key="empty-filter-state"
+                    layout
+                    initial={{ opacity: 0, scale: 0.97, y: 8 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.97, y: -6 }}
+                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                    className="py-16 border border-dashed border-zinc-200 rounded-2xl text-center bg-white/60"
+                  >
+                    <p className="text-sm text-zinc-500">{t.noFilteredMatches}</p>
+                    <button
+                      onClick={() => {
+                        setSelectedCategoryFilter('All');
+                        setSelectedDietaryFilter('All');
+                        setMinSpiceFilter(null);
+                        setDishSearchQuery('');
+                        setSortBy('default');
+                      }}
+                      className="mt-3 text-xs font-semibold text-zinc-900 underline underline-offset-2"
                     >
-                      <AnimatePresence mode="popLayout">
-                        {section.items.map((dish) => (
+                      {t.clearFilters}
+                    </button>
+                  </motion.div>
+                ) : sortBy === 'default' ? (
+                  <motion.div layout className="space-y-10">
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {groupedSections.map((section) => (
+                        <motion.section
+                          key={section.category}
+                          layout
+                          initial={{ opacity: 0, y: 12 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -8 }}
+                          transition={{
+                            layout: { type: 'spring', stiffness: 350, damping: 30, mass: 0.85 },
+                            opacity: { duration: 0.2 },
+                            y: { duration: 0.22 },
+                          }}
+                        >
+                          <motion.div
+                            layout="position"
+                            className="flex items-center justify-between border-b border-zinc-200 pb-2.5 mb-5"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <h3 className="text-sm font-bold uppercase tracking-widest text-zinc-900">
+                                {getCategoryLabel(section.category, lang)}
+                              </h3>
+                              <span className="bg-zinc-200/70 text-zinc-600 text-[11px] font-bold px-2 py-0.5 rounded-full">
+                                {section.items.length}
+                              </span>
+                            </div>
+                          </motion.div>
+
+                          <motion.div
+                            layout
+                            transition={{
+                              layout: { type: 'spring', stiffness: 350, damping: 30, mass: 0.85 },
+                            }}
+                            className={
+                              dishCardView === 'compact'
+                                ? 'space-y-3'
+                                : dishCardView === 'minimalist'
+                                  ? 'grid grid-cols-1 md:grid-cols-2 gap-8'
+                                  : 'grid grid-cols-1 md:grid-cols-2 gap-6'
+                            }
+                          >
+                            <AnimatePresence mode="popLayout" initial={false}>
+                              {section.items.map((dish) => (
                           <DishCardItem
                             key={dish.id}
                             dish={dish}
@@ -2052,25 +2233,33 @@ export default function App() {
                             onSaveToDrive={(dishId) => void saveDishToDrive(dishId)}
                             onOpenCompare={(d) => openCompareModal(d as Dish)}
                             onOpenPreview={(dishId) => setPreviewDishId(dishId)}
+                            isSelected={selectedDishIdSet.has(dish.id)}
+                            isSelectionMode={isSelectionMode}
+                            onToggleSelect={toggleSelectDish}
                           />
                         ))}
-                      </AnimatePresence>
-                    </div>
-                  </section>
-                ))}
-              </div>
-            ) : (
-              <div
-                className={
-                  dishCardView === 'compact'
-                    ? 'space-y-3'
-                    : dishCardView === 'minimalist'
-                      ? 'grid grid-cols-1 md:grid-cols-2 gap-8'
-                      : 'grid grid-cols-1 md:grid-cols-2 gap-6'
-                }
-              >
-                <AnimatePresence mode="popLayout">
-                  {sortedVisibleDishes.map((dish) => (
+                            </AnimatePresence>
+                          </motion.div>
+                        </motion.section>
+                      ))}
+                    </AnimatePresence>
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    layout
+                    transition={{
+                      layout: { type: 'spring', stiffness: 350, damping: 30, mass: 0.85 },
+                    }}
+                    className={
+                      dishCardView === 'compact'
+                        ? 'space-y-3'
+                        : dishCardView === 'minimalist'
+                          ? 'grid grid-cols-1 md:grid-cols-2 gap-8'
+                          : 'grid grid-cols-1 md:grid-cols-2 gap-6'
+                    }
+                  >
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {sortedVisibleDishes.map((dish) => (
                     <DishCardItem
                       key={dish.id}
                       dish={dish}
@@ -2122,11 +2311,16 @@ export default function App() {
                       onSaveToDrive={(dishId) => void saveDishToDrive(dishId)}
                       onOpenCompare={(d) => openCompareModal(d as Dish)}
                       onOpenPreview={(dishId) => setPreviewDishId(dishId)}
+                      isSelected={selectedDishIdSet.has(dish.id)}
+                      isSelectionMode={isSelectionMode}
+                      onToggleSelect={toggleSelectDish}
                     />
                   ))}
-                </AnimatePresence>
-              </div>
-            )}
+                    </AnimatePresence>
+                  </motion.div>
+                )}
+              </LayoutGroup>
+            </MotionConfig>
           </div>
         </div>
       </main>
@@ -2757,6 +2951,9 @@ export default function App() {
         onClose={() => setIsPdfModalOpen(false)}
         dishes={dishes}
         lang={lang}
+        selectedStyle={selectedStyle}
+        publishedMenuId={publishedMenuId}
+        onPublishedMenuId={setPublishedMenuId}
         defaultRestaurantName={
           watermarkSettings.restaurantName.trim() || qrRestaurantName
         }
